@@ -1,0 +1,22 @@
+#!/bin/sh
+# usage: make-repo <eval-name> <dest>
+# Creates at <dest> a git repo with one commit holding the eval's starting state,
+# with dependencies installed from the local npm cache.
+set -eu
+[ $# -eq 2 ] || { echo "usage: make-repo <eval-name> <dest>" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+variant="$here/variants/$1"
+dest=$2
+[ -d "$variant" ] || { echo "unknown eval: $1 (known: $(ls "$here/variants" | tr '\n' ' '))" >&2; exit 2; }
+if [ -e "$dest" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then echo "destination not empty: $dest" >&2; exit 2; fi
+mkdir -p "$dest"
+(cd "$here/base" && tar cf - --exclude node_modules --exclude dist .) | (cd "$dest" && tar xf -)
+(cd "$variant/overlay" && tar cf - .) | (cd "$dest" && tar xf -)
+while IFS= read -r rel; do [ -n "$rel" ] && rm -f "$dest/$rel"; done < "$variant/remove"
+cd "$dest"
+git init -q -b main
+git add -A
+GIT_AUTHOR_NAME="Wren Ellery" GIT_AUTHOR_EMAIL="wren@quire.dev" GIT_AUTHOR_DATE="2026-11-18T10:00:00Z" \
+GIT_COMMITTER_NAME="Wren Ellery" GIT_COMMITTER_EMAIL="wren@quire.dev" GIT_COMMITTER_DATE="2026-11-18T10:00:00Z" \
+  git -c commit.gpgsign=false commit -q -m "Quire 0.4.0"
+npm ci --offline --no-audit --no-fund --loglevel=error >/dev/null

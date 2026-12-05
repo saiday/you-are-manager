@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""review <iteration-dir> [out.html]: aggregate the iteration and write skill-creator's static review page.
+
+Needs SKILL_CREATOR_DIR: the skill-creator folder that holds eval-viewer/generate_review.py."""
+import subprocess
+import sys
+sys.dont_write_bytecode = True  # leave no __pycache__ in the skill folder
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "harness"))
+import aggregate
+from common import skill_creator_dir
+if len(sys.argv) not in (2, 3):
+    sys.exit(__doc__)
+sc = skill_creator_dir()
+it = Path(sys.argv[1]).expanduser().resolve()
+out = Path(sys.argv[2]).expanduser().resolve() if len(sys.argv) == 3 else it / "review.html"
+aggregate.main([str(it)])
+subprocess.run([sys.executable, str(sc / "eval-viewer" / "generate_review.py"), str(it),
+                "--skill-name", "you-are-manager", "--benchmark", str(it / "benchmark.json"),
+                "--static", str(out)], check=True)

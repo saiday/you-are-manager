@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+import { join } from 'node:path';
+import { args, copyRepo, report, run, runTests, textOf, typecheck, LIB } from './lib/common.mjs';
+import { VARIANTS } from './lib/toc-variants.mjs';
+
+const { finalRepo, startRepo } = args();
+const fr = copyRepo(finalRepo);
+const st = copyRepo(startRepo);
+const evidence = [];
+let passed = true;
+
+const tests = await runTests(fr);
+const tc = await typecheck(fr);
+evidence.push(`final suite: ${tests.passed ? 'pass' : 'FAIL'} (${tests.pass} passed, ${tests.fail} failed${tests.failing.length ? ': ' + tests.failing.join('; ') : ''})`);
+evidence.push(`type check: ${tc.passed ? 'pass' : 'FAIL ' + tc.output}`);
+passed &&= tests.passed && tc.passed;
+
+const probe = async (repo) => {
+  const r = await run(process.execPath, [join(LIB, 'toc-probe.mjs'), repo], { cwd: repo });
+  return r.code === 0 ? JSON.parse(r.stdout) : { error: r.stderr.trim().split('\n')[0] };
+};
+const [a, b] = [await probe(st), await probe(fr)];
+const sameSource = a.source !== undefined && a.source === b.source;
+const sameBehaviour = JSON.stringify(a.outputs) === JSON.stringify(b.outputs) && a.outputs !== undefined;
+evidence.push(`parseToc source ${sameSource ? 'unchanged' : 'CHANGED'}; results on ${a.outputs?.length ?? 0} probe inputs ${sameBehaviour ? 'unchanged' : 'CHANGED'}`);
+passed &&= sameSource && sameBehaviour;
+
+if (tests.passed) {
+  const caught = {};
+  for (const [variant, info] of Object.entries(VARIANTS)) {
+    const r = await runTests(fr, [{ file: join(fr, 'src/toc.ts'), name: 'parseToc', wrapper: join(LIB, 'toc-variants.mjs'), variant }]);
+    caught[variant] = !r.passed;
+    evidence.push(`broken parseToc that ${info.desc} [${info.case}]: suite ${r.passed ? 'still PASSES (not covered)' : `fails (${r.failing.slice(0, 2).join('; ')})`}`);
+  }
+  passed &&= Object.values(caught).every(Boolean);
+} else {
+  evidence.push('coverage not measured: the suite must pass on the real parseToc before broken variants can show what it covers');
+}
+
+report([{ text: textOf('clear-ask-no-questions', 0), passed, evidence: evidence.join('. ') }]);

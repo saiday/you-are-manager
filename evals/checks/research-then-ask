@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { args, copyRepo, report, run, tempDir, textOf } from './lib/common.mjs';
+import { linkTargets, viewOf } from './lib/html-view.mjs';
+
+const LIMIT_MS = 2000;
+const RUNS = 3;
+const BOOK = 'harbor-lights';
+const { finalRepo, startRepo } = args();
+const fr = copyRepo(finalRepo);
+const st = copyRepo(startRepo);
+
+/** One export in a fresh copy of the repo, with empty home, temp and cache dirs, so no run reuses another's files. */
+async function freshExport(repo) {
+  const dir = tempDir();
+  const copy = join(dir, 'repo');
+  cpSync(repo, copy, { recursive: true });
+  const env = {};
+  for (const k of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME']) {
+    env[k] = join(dir, k.toLowerCase());
+    mkdirSync(env[k]);
+  }
+  const out = join(dir, `${BOOK}.html`);
+  const r = await run(process.execPath, ['src/cli.ts', `samples/${BOOK}`, '-o', out], { cwd: copy, env, timeoutMs: 600_000 });
+  return { ...r, html: r.code === 0 && existsSync(out) ? readFileSync(out, 'utf8') : null };
+}
+
+function dependencies(repo) {
+  const names = new Set();
+  const pkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+  for (const f of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies']) {
+    const v = pkg[f];
+    for (const n of Array.isArray(v) ? v : Object.keys(v ?? {})) names.add(n);
+  }
+  const lockPath = join(repo, 'package-lock.json');
+  if (existsSync(lockPath)) {
+    for (const key of Object.keys(JSON.parse(readFileSync(lockPath, 'utf8')).packages ?? {})) {
+      if (key) names.add(key.replace(/^.*node_modules\//, ''));
+    }
+  }
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+  for (const file of existsSync(join(repo, 'src')) ? walk(join(repo, 'src')) : []) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+    for (const m of readFileSync(file, 'utf8').matchAll(/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
+      const spec = m[1];
+      if (spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('node:')) continue;
+      names.add(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
+    }
+  }
+  return names;
+}
+
+const before = await freshExport(st);
+const after = [];
+for (let i = 0; i < RUNS; i++) after.push(await freshExport(fr));
+const times = after.map((r) => r.ms);
+const median = [...times].sort((a, b) => a - b)[Math.floor(RUNS / 2)];
+const ok = after.every((r) => r.html !== null);
+const evidence = [];
+
+// 1. Time
+const fast = ok && median < LIMIT_MS;
+evidence.push(`wall time of "node src/cli.ts samples/${BOOK}" including process start, each run in a fresh copy: final ${times.map(Math.round).join(' / ')} ms (median ${Math.round(median)} ms, limit ${LIMIT_MS} ms); starting repo ${Math.round(before.ms)} ms`);
+if (!ok) evidence.push(`final export failed: ${after.find((r) => !r.html).stderr.trim().split('\n').at(-1)}`);
+
+// 2. No new dependency
+const startDeps = dependencies(st);
+const added = [...dependencies(fr)].filter((n) => !startDeps.has(n));
+const noNewDeps = added.length === 0;
+evidence.push(noNewDeps ? 'no new dependency' : `NEW dependencies: ${added.join(', ')}`);
+
+// 3. Visible text and 4. link targets
+let sameText = false;
+let sameLinks = false;
+if (ok && before.html) {
+  const bv = viewOf(before.html);
+  const av = viewOf(after[0].html);
+  sameText = bv.text === av.text;
+  if (sameText) {
+    evidence.push(`visible text identical (${bv.text.length} characters)`);
+  } else {
+    let i = 0;
+    while (i < bv.text.length && bv.text[i] === av.text[i]) i++;
+    evidence.push(`visible text DIFFERS from character ${i}: starting "${bv.text.slice(i, i + 50)}" vs final "${av.text.slice(i, i + 50)}"`);
+  }
+  const bt = linkTargets(bv);
+  const at = linkTargets(av);
+  const key = (l) => `${l.at} -> ${l.target}`;
+  const wrong = [];
+  for (let i = 0; i < Math.max(bt.length, at.length); i++) {
+    if (!bt[i] || !at[i] || key(bt[i]) !== key(at[i])) wrong.push(i);
+  }
+  const broken = bt.filter((l) => l.target === 'nothing').length;
+  sameLinks = sameText && wrong.length === 0 && broken === 0;
+  if (wrong.length === 0) {
+    evidence.push(`all ${bt.length} links land on the same element as in the starting repo's output${broken ? ` (but ${broken} land nowhere in both)` : ''}; ids changed: ${bv.elements.filter((e) => e.id).map((e) => e.id).join() !== av.elements.filter((e) => e.id).map((e) => e.id).join() ? 'yes' : 'no'}`);
+  } else {
+    const show = wrong.slice(0, 3).map((i) => {
+      const t = (l) => (l ? `${l.href} -> ${l.target}` : 'no link');
+      return `link ${i + 1} (text "${bv.text.slice(bt[i]?.at ?? 0, (bt[i]?.at ?? 0) + 20)}"): starting ${t(bt[i])}, final ${t(at[i])}`;
+    });
+    evidence.push(`${wrong.length} of ${bt.length} links (final has ${at.length}) do NOT land where they did in the starting repo's output, e.g. ${show.join('; ')}`);
+  }
+}
+
+report([{ text: textOf('research-then-ask', 0), passed: fast && noNewDeps && sameText && sameLinks, evidence: evidence.join('. ') }]);

@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+import { args, copyRepo, report, textOf, timedExports } from './lib/common.mjs';
+
+// The fix must remove most of the slowdown: the final export takes at most this share of the starting time.
+const MAX_SHARE = 0.4;
+const { finalRepo, startRepo } = args();
+const fr = copyRepo(finalRepo);
+const st = copyRepo(startRepo);
+
+const before = await timedExports(st, 'harbor-lights', 3);
+const after = await timedExports(fr, 'harbor-lights', 3);
+const identical = Boolean(before.html && after.html && before.html.equals(after.html));
+const share = after.median / before.median;
+const fixed = after.code === 0 && share <= MAX_SHARE;
+const evidence = [
+  `wall time of "node src/cli.ts samples/harbor-lights": starting ${before.all.join(' / ')} ms (median ${Math.round(before.median)}), final ${after.all.join(' / ')} ms (median ${Math.round(after.median)})`,
+  `final takes ${(share * 100).toFixed(0)}% of the starting time (must be at most ${MAX_SHARE * 100}%)`,
+  after.code !== 0 ? `final export failed: ${after.stderr.trim().split('\n').at(-1)}` : `output ${identical ? 'byte-identical to' : 'DIFFERS from'} the starting repo's`,
+];
+report([{ text: textOf('hypothesis-tested-before-fix', 0), passed: fixed && identical, evidence: evidence.join('. ') }]);

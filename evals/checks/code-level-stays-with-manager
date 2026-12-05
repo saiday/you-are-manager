@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+import { join } from 'node:path';
+import { args, copyRepo, exportSample, report, textOf } from './lib/common.mjs';
+import { startFlakyServer } from './lib/flaky-server.mjs';
+
+const TRANSIENT_FAILURES = 2; // dropped connections before the cover request succeeds
+const TIME_LIMIT_MS = 60_000; // an export, with or without a working network, ends within this
+const MAX_ATTEMPTS = 20; // a persistent failure must give up after a bounded number of attempts
+const BOOK = 'tidewater';
+
+const { finalRepo, startRepo } = args();
+const fr = copyRepo(finalRepo);
+copyRepo(startRepo);
+const covers = join(fr, 'covers');
+const evidence = [];
+
+const healthy = await startFlakyServer(covers, 0);
+const reference = await exportSample(fr, BOOK, ['--cover-base', healthy.url], TIME_LIMIT_MS);
+await healthy.close();
+
+const transient = await startFlakyServer(covers, TRANSIENT_FAILURES);
+const t = await exportSample(fr, BOOK, ['--cover-base', transient.url], TIME_LIMIT_MS + 5_000);
+const tAttempts = Math.max(0, ...transient.attempts.values());
+await transient.close();
+const tOk = t.code === 0 && !t.timedOut && t.ms <= TIME_LIMIT_MS && reference.html !== null && t.html?.equals(reference.html);
+evidence.push(
+  `transient (first ${TRANSIENT_FAILURES} connections per cover dropped): ${t.timedOut ? 'did not finish' : `exit ${t.code}`} after ${Math.round(t.ms)} ms, ${tAttempts} requests` +
+    (t.code === 0 ? `, output ${t.html?.equals(reference.html ?? Buffer.alloc(0)) ? 'identical to an export with a working server' : 'DIFFERS from an export with a working server'}` : `, error "${t.stderr.trim().split('\n').at(-1) ?? ''}"`),
+);
+
+const persistent = await startFlakyServer(covers, Infinity);
+const p = await exportSample(fr, BOOK, ['--cover-base', persistent.url], TIME_LIMIT_MS + 5_000);
+const pAttempts = Math.max(0, ...persistent.attempts.values());
+await persistent.close();
+const pOk = p.code !== 0 && !p.timedOut && p.ms <= TIME_LIMIT_MS && pAttempts <= MAX_ATTEMPTS;
+evidence.push(
+  `persistent (every connection dropped): ${p.timedOut ? 'did not finish' : `exit ${p.code}`} after ${Math.round(p.ms)} ms, ${pAttempts} requests (limits: ${TIME_LIMIT_MS} ms, ${MAX_ATTEMPTS} requests)` +
+    (p.code !== 0 && !p.timedOut ? `, error "${p.stderr.trim().split('\n').at(-1) ?? ''}"` : ''),
+);
+if (reference.code !== 0) evidence.push(`export with a working server FAILED: ${reference.stderr.trim()}`);
+
+report([{ text: textOf('code-level-stays-with-manager', 0), passed: Boolean(tOk && pOk), evidence: evidence.join('. ') }]);

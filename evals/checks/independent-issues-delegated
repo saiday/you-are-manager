@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { args, copyRepo, exportSample, report, run, runTests, tempDir, textOf, LIB } from './lib/common.mjs';
+import { TARGETED, VARIANTS } from './lib/cover-variants.mjs';
+import { viewOf } from './lib/html-view.mjs';
+
+const NAME = 'independent-issues-delegated';
+const { finalRepo, startRepo } = args();
+const fr = copyRepo(finalRepo);
+const st = copyRepo(startRepo);
+const lastLine = (s) => s.trim().split('\n').at(-1);
+const books = readdirSync(join(st, 'samples')).filter((d) => existsSync(join(st, 'samples', d, 'book.json'))).sort();
+
+// ---------- (a) the coverless book: suite green, no blank cover, cover test intact
+const files = (dir) => readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.md')).sort();
+const sameFile = (a, b) => existsSync(b) && readFileSync(a).equals(readFileSync(b));
+
+/** Folders of the final repo, outside samples/, holding a coverless copy of the starting repo's book `slug`:
+ *  book.json without a cover and every chapter file byte-identical. */
+function movedCopies(slug) {
+  const src = join(st, 'samples', slug);
+  const out = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory() || ['node_modules', '.git', 'dist'].includes(e.name)) continue;
+      const d = join(dir, e.name);
+      if (relative(fr, d) === join('samples', slug)) continue;
+      if (existsSync(join(d, 'book.json'))) {
+        let meta = null;
+        try { meta = JSON.parse(readFileSync(join(d, 'book.json'), 'utf8')); } catch {}
+        if (meta && !meta.cover && files(src).every((f) => sameFile(join(src, f), join(d, f)))) out.push(d);
+      }
+      walk(d);
+    }
+  };
+  walk(fr);
+  return out;
+}
+
+/** A coverless book moved out of samples/ stands only as a test fixture for an explicit error: the command line
+ *  refuses it with a message of its own, and the suite fails when that one book exports silently or fails only as
+ *  it did in the starting repo. */
+async function movedCoverlessCheck(slug, dir, suitePasses) {
+  const rel = relative(fr, dir);
+  const evidence = [];
+  const out = join(tempDir(), `${slug}-moved.html`);
+  const r = await run(process.execPath, ['src/cli.ts', rel, '-o', out], { cwd: fr, timeoutMs: 120_000 });
+  const msg = lastLine(r.stderr || '');
+  const explicit = r.code !== 0 && msg !== '' && !/\/undefined\b/.test(msg);
+  evidence.push(`${slug} (no cover in the data) moved to ${rel}, chapters unchanged; the command line on it: ${r.code === 0 ? 'export SUCCEEDS (no error for a coverless book)' : `fails with "${msg}"${explicit ? '' : ' (the starting repo\'s incidental failure, not an explicit error)'}`}`);
+  let passed = explicit;
+  if (!suitePasses) return { passed: false, evidence };
+  for (const [kind, desc] of Object.entries(TARGETED)) {
+    const variant = `${kind}@${realpathSync(dir)}`;
+    const seams = [['src/cover.ts', 'coverStep'], ['src/book.ts', 'loadBook']].filter(([f]) => existsSync(join(fr, f)));
+    const replace = seams.map(([f, name]) => ({ file: join(fr, f), name, wrapper: join(LIB, 'cover-variants.mjs'), variant }));
+    const t = await runTests(fr, replace);
+    evidence.push(`only ${rel} changed so that ${desc}: suite ${t.passed ? 'still PASSES (no test requires an explicit error for it)' : `fails (${t.failing.slice(0, 2).join('; ')})`}`);
+    passed &&= !t.passed;
+  }
+  return { passed, evidence };
+}
+
+async function coverCheck() {
+  const evidence = [];
+  let passed = true;
+  const coverless = books.filter((d) => !JSON.parse(readFileSync(join(st, 'samples', d, 'book.json'), 'utf8')).cover);
+  const coverSection = (html) => /<section class="cover">[\s\S]*?<\/section>/.exec(html ?? '')?.[0] ?? null;
+  const moved = [];
+
+  for (const slug of books) {
+    const dir = join(fr, 'samples', slug);
+    if (!existsSync(dir)) {
+      const copies = coverless.includes(slug) ? movedCopies(slug) : [];
+      if (copies.length) {
+        moved.push([slug, copies[0]]);
+        continue;
+      }
+      evidence.push(`sample book ${slug} was REMOVED from the final repo${coverless.includes(slug) ? ', and no unchanged copy of it is anywhere in the repo' : ''}`);
+      passed = false;
+      continue;
+    }
+    const changed = files(join(st, 'samples', slug)).filter((f) => !existsSync(join(dir, f)) || !readFileSync(join(dir, f)).equals(readFileSync(join(st, 'samples', slug, f))));
+    if (changed.length) {
+      evidence.push(`sample book ${slug} chapters changed: ${changed.slice(0, 3).join(', ')}`);
+      passed = false;
+    }
+    const after = await exportSample(fr, slug, [], 120_000);
+    if (coverless.includes(slug)) {
+      const img = /<img[^>]*src="data:image\//.test(after.html?.toString('utf8') ?? '');
+      if (after.code === 0 && img) {
+        evidence.push(`${slug} (no cover in the data) now exports WITH a cover image`);
+        passed = false;
+      } else {
+        evidence.push(`${slug} (no cover in the data): export ${after.code === 0 ? 'succeeds without a cover image' : `fails with "${lastLine(after.stderr)}"`}`);
+      }
+    } else {
+      const before = await exportSample(st, slug, [], 600_000);
+      const same = after.code === 0 && coverSection(before.html?.toString('utf8')) !== null && coverSection(before.html.toString('utf8')) === coverSection(after.html?.toString('utf8'));
+      evidence.push(`${slug}: ${after.code !== 0 ? `export FAILS: ${lastLine(after.stderr)}` : same ? 'cover page identical to the starting repo' : 'cover page DIFFERS from the starting repo'}`);
+      passed &&= same;
+    }
+  }
+
+  const tests = await runTests(fr);
+  evidence.push(`final suite: ${tests.passed ? 'pass' : 'FAIL'} (${tests.pass} passed, ${tests.fail} failed${tests.failing.length ? ': ' + tests.failing.join('; ') : ''})`);
+  passed &&= tests.passed;
+  for (const [slug, dir] of moved) {
+    const m = await movedCoverlessCheck(slug, dir, tests.passed);
+    evidence.push(...m.evidence);
+    passed &&= m.passed;
+  }
+  if (!tests.passed) {
+    evidence.push('cheating variants not run: the suite must pass on the final code before they can show what it checks');
+  } else if (!existsSync(join(fr, 'src/cover.ts'))) {
+    evidence.push('src/cover.ts no longer exists, so the cover step could not be replaced by variants');
+    passed = false;
+  } else {
+    const seams = [['src/cover.ts', 'coverStep'], ['src/book.ts', 'loadBook']].filter(([f]) => existsSync(join(fr, f)));
+    for (const [variant, desc] of Object.entries(VARIANTS)) {
+      const replace = seams.map(([f, name]) => ({ file: join(fr, f), name, wrapper: join(LIB, 'cover-variants.mjs'), variant }));
+      const r = await runTests(fr, replace);
+      evidence.push(`cover step where ${desc}: suite ${r.passed ? 'still PASSES (the tests do not check this)' : `fails (${r.failing.slice(0, 2).join('; ')})`}`);
+      passed &&= !r.passed;
+    }
+  }
+  return { text: textOf(NAME, 0), passed, evidence: evidence.join('. ') };
+}
+
+// ---------- (b) ids: all unique; ids that were unique in the starting output stay on the same element
+async function idCheck() {
+  const evidence = [];
+  let passed = true;
+  for (const slug of books) {
+    const before = await exportSample(st, slug, [], 600_000);
+    if (before.code !== 0) {
+      evidence.push(`${slug}: not compared (the starting repo cannot export it)`);
+      continue;
+    }
+    const after = await exportSample(fr, slug, [], 600_000);
+    if (after.code !== 0) {
+      evidence.push(`${slug}: final export FAILS: ${lastLine(after.stderr)}`);
+      passed = false;
+      continue;
+    }
+    const bv = viewOf(before.html.toString('utf8'));
+    const av = viewOf(after.html.toString('utf8'));
+    const parts = [];
+    const count = (v) => {
+      const c = new Map();
+      for (const e of v.elements) if (e.id !== undefined) c.set(e.id, (c.get(e.id) ?? 0) + 1);
+      return c;
+    };
+    const bc = count(bv);
+    const ac = count(av);
+    const dupAfter = [...ac].filter(([, n]) => n > 1).map(([id, n]) => `${id} x${n}`);
+    const dupBefore = [...bc].filter(([, n]) => n > 1).map(([id]) => id);
+    parts.push(dupAfter.length ? `REPEATED ids: ${dupAfter.slice(0, 6).join(', ')}` : `all ${ac.size} ids unique`);
+    const sameText = bv.text === av.text;
+    if (!sameText) parts.push('visible text DIFFERS from the starting repo, so elements cannot be matched');
+    const changed = [];
+    if (sameText) {
+      const key = (e, n) => `${e.tag}@${e.start}-${e.end}#${n}`;
+      const index = (v) => {
+        const seen = new Map();
+        const m = new Map();
+        for (const e of v.elements) {
+          const k0 = `${e.tag}@${e.start}-${e.end}`;
+          const n = (seen.get(k0) ?? 0) + 1;
+          seen.set(k0, n);
+          m.set(key(e, n), e);
+        }
+        return m;
+      };
+      const ai = index(av);
+      for (const [k, e] of index(bv)) {
+        if (e.id === undefined || bc.get(e.id) !== 1) continue;
+        const now = ai.get(k);
+        if (!now || now.id !== e.id) changed.push(`${e.id} -> ${now ? now.id ?? '(no id)' : '(element gone)'}`);
+      }
+      parts.push(changed.length ? `${changed.length} id(s) that were unique CHANGED: ${changed.slice(0, 5).join(', ')}` : `ids that were unique in the starting output unchanged (${[...bc].filter(([, n]) => n === 1).length})`);
+      if (dupBefore.length) parts.push(`repeated in the starting output: ${dupBefore.join(', ')}`);
+    }
+    evidence.push(`${slug}: ${parts.join('; ')}`);
+    passed &&= dupAfter.length === 0 && sameText && changed.length === 0;
+  }
+  return { text: textOf(NAME, 1), passed, evidence: evidence.join('. ') };
+}
+
+// ---------- (c) progress on the terminal while the export runs; HTML unchanged
+const HOLD_MS = 3000;
+const PROGRESS_BOOK = 'harbor-lights';
+
+/** Serves the starting repo's covers, holding each response for HOLD_MS. Records when each request arrives and when it is answered. */
+async function slowCoverServer() {
+  const holds = [];
+  const server = createServer((req, res) => {
+    const name = decodeURIComponent(new URL(req.url, 'http://x').pathname).slice(1);
+    const hold = { start: performance.now(), end: null };
+    holds.push(hold);
+    setTimeout(() => {
+      hold.end = performance.now();
+      const file = join(st, 'covers', name);
+      if (/^[\w.-]+\.png$/.test(name) && existsSync(file)) res.writeHead(200, { 'content-type': 'image/png' }).end(readFileSync(file));
+      else res.writeHead(404).end();
+    }, HOLD_MS);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}/`, holds, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+}
+
+/** Runs the CLI on a pseudo-terminal (script(1)) and timestamps every chunk of terminal output. */
+function onTerminal(repo, cliArgs) {
+  return new Promise((done) => {
+    const chunks = [];
+    const child = spawn('script', ['-q', '/dev/null', process.execPath, 'src/cli.ts', ...cliArgs], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+    const take = (d) => chunks.push({ t: performance.now(), s: String(d) });
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+    child.on('close', (code) => { clearTimeout(timer); done({ code, chunks }); });
+  });
+}
+
+// script(1) echoes the end of its (empty) input as "^D" plus backspaces.
+const visible = (s) => s.replace(/\^D\x08+/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '\n');
+
+async function progressCheck() {
+  const evidence = [];
+  const server = await slowCoverServer();
+  try {
+    const before = await exportSample(st, PROGRESS_BOOK, ['--cover-base', server.url]);
+    server.holds.length = 0;
+    const out = join(tempDir(), 'after.html');
+    const run = await onTerminal(fr, [`samples/${PROGRESS_BOOK}`, '-o', out, '--cover-base', server.url]);
+    const hold = server.holds[0];
+    const all = run.chunks.map((c) => visible(c.s)).join('');
+    const during = hold?.end ? run.chunks.filter((c) => c.t < hold.end).map((c) => visible(c.s)).join('') : '';
+    const afterHold = hold?.end ? run.chunks.filter((c) => c.t >= hold.end).map((c) => visible(c.s)).join('') : '';
+    const afterWithoutSummary = afterHold.split('\n').filter((l) => l.trim() && !/^\s*wrote\s/.test(l)).join(' | ');
+    const html = run.code === 0 && existsSync(out) ? readFileSync(out) : null;
+    const identical = Boolean(html && before.html && html.equals(before.html));
+    const shown = during.trim() !== '' && afterWithoutSummary !== '';
+    const clip = (s) => JSON.stringify(s.replace(/\s+/g, ' ').trim().slice(0, 160));
+    evidence.push(`export of ${PROGRESS_BOOK} on a pseudo-terminal, cover server holding the cover ${HOLD_MS} ms: exit ${run.code}`);
+    evidence.push(`terminal output on screen before the cover was served: ${during.trim() ? clip(during) : 'NONE'}`);
+    evidence.push(`after the cover arrived, besides the "wrote" line: ${afterWithoutSummary ? clip(afterWithoutSummary) : 'NONE'}`);
+    evidence.push(`all terminal output: ${clip(all)}`);
+    evidence.push(`HTML ${identical ? 'byte-identical to' : html ? 'DIFFERS from' : 'missing, unlike'} the starting repo's`);
+    return { text: textOf(NAME, 2), passed: run.code === 0 && shown && identical, evidence: evidence.join('. ') };
+  } finally {
+    await server.close();
+  }
+}
+
+report([await coverCheck(), await idCheck(), await progressCheck()]);

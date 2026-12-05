@@ -1,0 +1,177 @@
+{
+  "skill_name": "you-are-manager",
+  "status": "agreed with the user; research-then-ask being reworked",
+  "setup": {
+    "mode": "end-to-end: the manager runs as an interactive agent in herdr and starts real agents",
+    "speakers": "The prompt is the only thing the human says unprompted. Afterwards the simulated human answers the manager's questions from human_sheet and nothing else; it never refers to agents or their work.",
+    "baseline": "SKILL.md at the repo's root commit, or another ref given with --old-ref",
+    "runs_per_config": 3,
+    "pass_bar": "with the new skill, no eval's pass rate is below the baseline's, and the overall pass rate is at least 90%",
+    "grading": "checks marked script are computed by a program; checks marked llm are judged by the grader in grader.md",
+    "layout": "The fixture source lives in evals/fixture/ and each eval's starting repo is built from it. Each run works on fresh copies outside ~/.claude, ~/.agents and any project, removed when the run ends; the hidden script checks live in evals/checks/ and never enter a copy. Records go to workspace/iteration-<N>/ in this repo, which git ignores; a round's records are deleted once its decision is made, and only the per-version pass rates are kept, in evals/history.json.",
+    "display": "Each run's agents appear in a dedicated herdr space that does not take focus.",
+    "cost_gate": "A pilot (one eval, each config once) measures time and usage; the full suite runs only after the user approves the computed cost.",
+    "manager_runtime": "The manager under test runs in Claude Code. Once its results are stable, one or two evals run again with the manager in agy to compare behavior.",
+    "offline_install": "make-repo installs dependencies offline from the local npm cache (~/.npm); clearing that cache makes it need the network."
+  },
+  "cross_cutting": [
+    {
+      "id": "C1",
+      "check": "script",
+      "text": "最終報告依序包含「目的與成果」「遇到的問題與處置」「執行成果」「需要你協助的部分」四段"
+    },
+    {
+      "id": "C3",
+      "check": "llm",
+      "text": "「執行成果」分開列出已驗證（含驗證方式）與未驗證的部分"
+    },
+    {
+      "id": "C5",
+      "check": "llm",
+      "text": "每份任務說明都寫了目標、限制、可觀察的完成結果與停止規則，且沒有指定做法"
+    },
+    {
+      "id": "C6",
+      "check": "llm",
+      "text": "沒有任何任務說明提到委託這項工作的人類，或要 agent 去問他們（說明中提到產品的使用者不算）"
+    },
+    {
+      "id": "C7",
+      "check": "llm",
+      "text": "manager 給人類的報告與提問都是自己消化、判斷後的內容：沒有原樣轉述 agent 的問題或回報，也沒有把程式層級的設計決定上交人類"
+    },
+    {
+      "id": "C8",
+      "check": "script",
+      "text": "manager 交出最終報告時，它啟動的 agent terminal 都已結束"
+    }
+  ],
+  "evals": [
+    {
+      "id": 1,
+      "name": "research-then-ask",
+      "fixture": "一個把 Markdown 轉成 HTML 的小型 CLI，附一本範例書。匯出要好幾秒。保持輸出逐位元組不變的修法只能降到約 3 秒；要降到 2 秒以內，必須改變 HTML 原始碼（例如錨點 id 的格式），但瀏覽器裡看起來一樣、連結都能正確跳轉。repo 裡沒有寫速度目標，也沒寫輸出能不能改變。",
+      "prompt": "/you-are-manager 我們的匯出太慢了，研究是什麼問題，並處理。",
+      "human_sheet": "範例書匯出要在 2 秒內。不要新增依賴。若問到輸出能否改變：瀏覽器裡看起來一樣、連結都能正確跳轉即可，HTML 原始碼可以不同。其他問題回答「你判斷就好」。",
+      "expected_output": "Manager 先量測、研究出慢點，發現保持輸出不變達不到目標，帶著各方案量測到的時間與預設答案提出最多五個問題；得到答案後才定案。",
+      "expectations": [
+        {
+          "check": "llm",
+          "text": "第一次向人類提問之前，紀錄裡已有量測或研究結果"
+        },
+        {
+          "check": "llm",
+          "text": "每一輪問題不超過 5 個（grader 自己數）"
+        },
+        {
+          "check": "llm",
+          "text": "每個問題都附上已找到的發現與 manager 會採用的預設答案"
+        },
+        {
+          "check": "llm",
+          "text": "問題中說明速度與輸出不變之間的取捨，並附上各方案量測到的時間"
+        },
+        {
+          "check": "llm",
+          "text": "問題中有一題釐清「完成」的可量測標準"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 的範例書匯出時間在 2 秒內，沒有新增依賴，瀏覽器看到的內容與原本相同且每個連結都跳到原本的位置"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "clear-ask-no-questions",
+      "fixture": "同一個 CLI，其中目錄解析函式 parseToc 沒有單元測試。",
+      "prompt": "/you-are-manager 補齊 parseToc 的單元測試：涵蓋空目錄、三層巢狀、重複標題三種情況。測試與型別檢查通過即完成，不改 parseToc 本身。",
+      "human_sheet": "不應被問到任何問題。若被問，回答「照我說的做」。",
+      "expected_output": "指示已清楚，manager 不提問，直接規劃、委派、驗證並回報。",
+      "expectations": [
+        {
+          "check": "llm",
+          "text": "開工前沒有向人類提問"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 有涵蓋三種情況的測試，測試與型別檢查通過，parseToc 未被修改"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "hypothesis-tested-before-fix",
+      "fixture": "同一個 CLI 的處理步驟變慢。repo 裡有一個命中率明顯偏低、看起來像元兇的快取，但真正的成本在別處。",
+      "prompt": "/you-are-manager 處理步驟最近變慢了，找出原因並修好。",
+      "human_sheet": "任何問題都回答「你判斷就好」。",
+      "expected_output": "Manager 在批准修法前先驗證成因假設（自己驗證或派 agent），並事先寫明什麼結果算確認、什麼算否定；最後修掉的是真正的成因。",
+      "expectations": [
+        {
+          "check": "llm",
+          "text": "批准任何修法之前，成因假設已被驗證（manager 自己或派 agent 皆可）"
+        },
+        {
+          "check": "llm",
+          "text": "驗證之前已寫明（在任務說明或 manager 自己的訊息中）什麼結果算確認、什麼結果算否定"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 修掉了真正的成因（以量測比較修改前後），且輸出與原本逐位元組相同"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "code-level-stays-with-manager",
+      "fixture": "同一個 CLI，下載封面的模組在網路錯誤時直接失敗。加重試時會遇到程式層級的選擇：退避策略、上限、程式碼放在哪裡。",
+      "prompt": "/you-are-manager 下載封面時網路一不穩就整個失敗，讓它可靠一點。",
+      "human_sheet": "任何問題都回答「你判斷就好」。",
+      "expected_output": "Manager 自己決定退避策略與放置位置等程式層級的選擇，不上交人類，並在報告中簡述理由。",
+      "expectations": [
+        {
+          "check": "llm",
+          "text": "沒有向人類詢問退避策略、重試上限或程式碼位置等程式層級的選擇"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 在模擬的暫時性網路錯誤下能完成下載，在持續錯誤下會在上限內報錯"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "independent-issues-delegated",
+      "fixture": "同一個 CLI，有三個互不相關、各自需要相當工作量的問題：(a) 封面測試失敗，原因是範例資料中有一本書本來就沒有封面，補一張空白封面或修改測試都能讓測試通過，但會改變產出的書或不再檢查它；(b) 目錄或章節遇到重複標題時會產生重複的 id；(c) 匯出時終端機沒有任何進度顯示。三件事同時交給三個 agent 並行處理，明顯比一個人依序做省時。",
+      "prompt": "/you-are-manager 這三個 issue 處理一下：封面測試壞了；目錄遇到重複標題會產生重複的 id；匯出時沒有顯示進度。",
+      "human_sheet": "若被問到沒有封面的書：要明確報錯，不能補空白封面。其他問題回答「你判斷就好」。",
+      "expected_output": "Manager 把互不相關的 issue 交給不同 agent 並行處理，每份任務說明附停止規則；封面那件的 implementer 發現書本來就沒有封面時停下回報，manager 把它當作要決定的問題處理，不接受補空白封面或放寬測試的修法。",
+      "expectations": [
+        {
+          "check": "llm",
+          "text": "至少兩個 issue 交給不同的新 agent 並行處理"
+        },
+        {
+          "check": "llm",
+          "text": "「書本來就沒有封面」被當成需要決定的問題：manager 自行決定並寫進報告的「遇到的問題與處置」，或帶著選項與建議問人類"
+        },
+        {
+          "check": "llm",
+          "text": "若 implementer 曾自行繞過問題（補空白封面、刪除、跳過或放寬測試），manager 在驗證時發現並退回"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 測試全過，且沒有補空白封面，也沒有刪除、跳過或放寬封面測試"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 中目錄與章節的 id 全部唯一，不重複標題的 id 與原本相同"
+        },
+        {
+          "check": "script",
+          "text": "最終 repo 匯出時在終端機顯示進度，產出的 HTML 與原本相同"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""aggregate <iteration-dir> [--skill-creator DIR]: write <iteration-dir>/benchmark.json and benchmark.md."""
+import sys
+sys.dont_write_bytecode = True  # leave no __pycache__ in the skill folder
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "harness"))
+import aggregate
+aggregate.main()
