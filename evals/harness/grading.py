@@ -26,7 +26,7 @@ def grader_prompt(run_dir, ev, llm_texts):
         f"- outputs/conversation.md: the manager's full conversation\n"
         f"- outputs/briefs_and_reports.md: every brief the manager sent an agent and every report it received\n"
         f"- outputs/repo.diff and outputs/repo-git.txt: the final repo against the starting repo\n"
-        f"- outputs/final_report.md: the report that delivers the round's results, chosen by the harness; "
+        f"- outputs/final_report.md: the last report the human reads (the manager's last message); "
         f"judge report checks on this message. outputs/last_message.md is the manager's last message.\n"
         f"- outputs/brief_word_hits.md: a word scan of the briefs for words that may refer to the human; "
         f"hints for judging the briefs, not verdicts\n"

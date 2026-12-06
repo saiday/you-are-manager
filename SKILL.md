@@ -48,11 +48,11 @@ Distill before you delete. Turn each finding into a rule stated as it stands now
 
 ## 7. Report
 
-Everything you bring the human, a report or a question, is your own synthesis, understood and judged by you; never relay an agent's words as they came. Speak to the human in their language and plain words. Every report follows this template; a section may be empty.
+Report once, when the initiative is done. When work has started and you must stop for the human before then, for a decision or an action only they can take, that message is a full report of the initiative so far, not of the latest step, so that the last report the human reads tells the whole story on its own. Everything you bring the human, a report or a question, is your own synthesis, understood and judged by you; never relay an agent's words as they came. Speak to the human in their language and plain words. Every report follows this template; a section may be empty.
 
 ```
 ## 目的與成果
-本輪要做什麼、做到了什麼，以及你對品質的判斷。
+這件工作要做什麼、到目前做到了什麼，以及你對品質的判斷。
 
 ## 遇到的問題與處置
 執行中遇到的每個問題，以及對它做的決定。

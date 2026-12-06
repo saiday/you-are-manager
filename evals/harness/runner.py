@@ -306,7 +306,7 @@ class Run:
         unknown_since = None
         self.end_reason = None
         self.final_snapshot = None
-        self.turns = []            # every manager turn that ended with text, for choosing the delivering report
+        self.turns = []            # every manager turn that ended with text; the last one is the judged report
         repo_hash = housekeeping.tree_hash(self.base)   # the repo and any worktree beside it
         while True:
             now = time.time()
@@ -512,13 +512,13 @@ class Run:
         (self.out / "briefs_and_reports.md").write_text(collect.render_briefs_reports(briefs, reports))
         write_json(self.raw / "briefs_reports.json", {"briefs": briefs, "reports": reports})
         (self.out / "brief_word_hits.md").write_text(collect.render_word_hits(briefs))
-        self.delivery = collect.delivering_report(getattr(self, "turns", []))
+        self.delivery = collect.last_report(getattr(self, "turns", []))
         (self.out / "final_report.md").write_text(
-            (f"<!-- the report that delivers the round's results: manager turn ending {self.delivery['time']} -->\n\n"
+            (f"<!-- the last report the human reads: manager turn ending {self.delivery['time']} -->\n\n"
              + self.delivery["text"]) if self.delivery else "(no report)\n")
         (self.out / "last_message.md").write_text(getattr(self, "final_text", "") or "(no message)\n")
-        write_json(self.raw / "turns.json", {"rule": collect.delivering_report.__doc__.strip(),
-                                             "delivering_turn": self.delivery and self.delivery["time"],
+        write_json(self.raw / "turns.json", {"rule": collect.last_report.__doc__.strip(),
+                                             "judged_turn": self.delivery and self.delivery["time"],
                                              "turns": getattr(self, "turns", [])})
         human_md = ["# Simulated human", "", f"Sheet: {self.sheet()}", ""]
         for x in (self.human.exchanges if self.human else []):

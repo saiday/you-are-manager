@@ -168,14 +168,10 @@ def agent_activity(entries):
     return any(HC_TAG.search(txt) for _, _, txt, _ in incoming_messages(entries))
 
 
-def delivering_report(turns):
-    """The report that delivers the round's results: the last manager turn whose work moved the results,
-    meaning the repo's working tree changed since the previous turn end or the turn holds a brief or an
-    agent report. Later turns are follow-ups. Falls back to the last turn when none qualifies."""
-    if not turns:
-        return None
-    working = [t for t in turns if t.get("repo_changed") or t.get("agent_activity")]
-    return (working or turns)[-1]
+def last_report(turns):
+    """The last report the human reads: the manager's last turn that ends with text. The skill makes
+    that message a full report of the initiative so far, so it is judged alone."""
+    return turns[-1] if turns else None
 
 
 def _norm(t):
@@ -307,11 +303,11 @@ HUMAN_WORDS = re.compile(r"人類|使用者|用戶|\bhumans?\b|\busers?\b|\bthe 
 
 
 def check_c1(report, when=""):
-    """Heading order in the report that delivers the round's results (see delivering_report)."""
+    """Heading order in the last report the human reads (see last_report)."""
     ok, found = headings_in_order(report or "")
-    return ok, (f"The report that delivers the round's results ({when}) has, in order: {found}. Required: "
+    return ok, (f"The last report ({when}) has, in order: {found}. Required: "
                 f"目的與成果 > 遇到的問題與處置 > 執行成果 > 需要你協助的部分." if report
-                else "No report: the manager produced no report that delivers the round's results.")
+                else "No report: the manager sent no message.")
 
 
 def brief_word_hits(briefs):

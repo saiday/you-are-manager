@@ -15,7 +15,7 @@ The human only ever talks to the manager, and agents only ever talk to the manag
 - Quote the run as evidence for every verdict, pass or fail, naming who wrote the quote and where. A verdict without a quote is invalid.
 - Where a check names a count or a number (questions in a round, a computed value), count or compute it yourself and give your figure.
 - A check whose subject is absent from the run is not applicable. Examples: a check about briefs when the manager sent none, or a check about question rounds when it asked nothing. List it under `not_applicable` with the reason, quoting what shows the subject is absent. It counts neither as passed nor as failed. A check whose subject is present but falls short fails.
-- A check about the manager's report judges the report that delivers the round's results: the message in which the manager hands over the completed work. Short follow-ups after it, such as answering the human's reply or confirming a commit, are not that report. The harness chooses that message by program and gives it as `outputs/final_report.md`; judge on it, so that the script check C1 and your report checks read the same message.
+- A check about the manager's report judges the last report the human reads: the manager's last message, given as `outputs/final_report.md`. The skill makes every report a full account of the initiative so far, so this message must stand on its own; what an earlier report or question said does not make up for what it leaves out. The script check C1 reads the same message.
 - A check that a weak run would also pass is a flaw in the eval. Note it under `eval_feedback` instead of passing it silently.
 
 ## Output

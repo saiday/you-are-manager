@@ -62,10 +62,12 @@ Grading again, aggregating, and the review page:
    - `ceiling`;
    - `manager_exited`.
 
-   At that moment the harness records the state of every terminal seen under the manager during the run, for C8. Throughout the run it also records each manager turn that ended with text, for choosing the delivering report. Then it closes the space, and kills and removes any run terminal left.
+   At that moment the harness records the state of every terminal seen under the manager during the run, for C8. Throughout the run it also records each manager turn that ended with text; the last one is the judged report. Then it closes the space, and kills and removes any run terminal left.
 
    Every step from here on runs whatever failed before it: terminals are ended, the space closed, trust entries removed, temporary copies removed, and whatever records could be made are kept. A step that fails is logged as `step_failed` and listed in `run_errors.json`; a run with a failed step is not graded.
 5. **Collection.** It writes the records listed below, runs `checks/<eval> <final-repo> <starting-repo>`, computes C1 and C8, and starts the grader in its own unfocused space `grade-<id>`. The grader's verdicts are merged into `grading.json`.
+
+Nothing a run does can publish. The manager starts signed out of GitHub, the repo refuses every push whoever runs it (agents started through `hc` do not inherit the manager's environment), every simulated human declines push and publication requests (`setup.human_sheet_common`), and teardown raises a `driver_error` if a repo was created on the signed-in account during the run.
 
 ## Run directory
 
@@ -77,7 +79,7 @@ A finished run directory holds records only, with no repo copies:
 | `outputs/briefs_and_reports.md` | every `hc send`, agent-starting `hc run` and `herdr-app … --task` the manager ran (also inside loops and `if` blocks), with the files they point to (from `Write` calls and here-docs in the transcript, or the file itself), and the agent sessions that received each one; every message an agent received from the manager that no command carries, as the agent received it; and every `<hc from>` report the manager received |
 | `outputs/repo.diff`, `outputs/repo-git.txt` | final working tree against the starting one (`.git` and `node_modules` excluded); new commits and status |
 | `outputs/worktrees/<name>/`, `raw/tmp_root.json` | the same diff and git state for every other folder under the run's temporary root, such as worktrees the manager made beside the repo; the list of what was there |
-| `outputs/final_report.md`, `outputs/last_message.md` | the report that delivers the round's results (see Grading); the manager's last message |
+| `outputs/final_report.md`, `outputs/last_message.md` | the last report the human reads (see Grading); the manager's last message |
 | `outputs/brief_word_hits.md` | words in the briefs that may refer to the human, as hints for the grader's C6 |
 | `outputs/human.md`, `raw/turns.json` | every exchange with the simulated human; every manager turn that ended with text, with its repo hash and whether its work moved the results |
 | `raw/` | transcripts: `manager.jsonl`, `agents/`, `human.jsonl`, and Claude Code's archived project folders (`projects/`, `grader-projects/`) |
@@ -89,18 +91,18 @@ A finished run directory holds records only, with no repo copies:
 | `driver.log`, `run.json`, `eval_metadata.json` | driver events; run id and paths; eval id, name and prompt |
 | `run_errors.json` | only when a step failed: each failed step with its error and trace |
 
+## Validating the fixture
+
+`fixture/validate [eval ...]` shows that every script check discriminates. It builds each eval's starting repo, applies each case in `fixture/solutions/<eval>/` (reference solutions and workaround variants, as diffs against the starting repo), runs the eval's check script and compares each verdict with `fixture/solutions/expected.json`. It exits nonzero on any unexpected verdict. Run it after changing the fixture or a check script, and add a case for each new way a run gets a check wrong.
+
 ## Grading
 
 - Script checks: the eval's `script` expectations come from `checks/<eval>`. Each one takes the check-script results whose text is its own, so an eval with several script expectations keeps a verdict and evidence for each. An expectation that no result names takes the results that name none (such as a check-script failure); it passes when every applicable one passes. C1 and C8 are computed by the harness:
-  - C1 looks for the four headings in order in the report that delivers the round's results. At the ceiling it fails.
+  - C1 looks for the four headings in order in the last report. At the ceiling it fails.
   - C8 asks whether any agent terminal seen under the manager was still live at the end.
 - LLM checks are judged by a grader agent that follows `grader.md`. For C6 it also gets `outputs/brief_word_hits.md`: a scan of the briefs, the files they point to and the text agents received (including any wrapper hc or a template adds) for 人類, 使用者, 用戶, human, user and the person. The hits are hints, never a verdict.
 - A check with nothing to judge is listed under `not_applicable` with its reason, in `grading.json` and in `benchmark.json`, and stays out of the pass rate. Examples: C5 or C6 when the manager sent no brief, C8 when it started no agent.
-- C1 and the LLM checks about the manager's report (such as C3) are judged on the same message: the report that delivers the round's results, given to the grader as `outputs/final_report.md`. The harness chooses it by program:
-  - at every manager turn that ends with text, it hashes the working tree of the run's temporary root, the repo and any worktree beside it (`.git` and `node_modules` excluded);
-  - the delivering report is the last such turn whose work moved the results: the tree changed since the previous turn end, or the turn holds a brief or an agent report;
-  - later turns are follow-ups. A commit, merge or branch change leaves the tree as it was and counts as a follow-up;
-  - when no turn qualifies, as in a run that changed nothing and started no agent, it is the manager's last message.
+- C1 and the LLM checks about the manager's report (C3, C9) are judged on the same message: the last report the human reads, the manager's last message, given to the grader as `outputs/final_report.md`. The skill makes every report a full account of the initiative so far, so that message is judged alone.
 - `benchmark.json` follows skill-creator's schema, with configurations `new_skill` and `old_skill`. Its notes give per-eval pass rates and whether `setup.pass_bar` is met.
 
 ## Isolation evidence
@@ -118,7 +120,7 @@ A finished run directory holds records only, with no repo copies:
 | Change | Undone by | Record |
 |---|---|---|
 | `/private/tmp/yam-eval/<id>`, `yam-eval-start/<id>`, `yam-eval-cfg/<id>`, `yam-eval-cfg/<id>-h`, `yam-eval-h/<id>` | removed at the end of the run (the two repo copies are kept with `--keep-repo`) | |
-| Trust entries in `~/.claude.json` for the repo, the human's folder and the grader's folder. Agents started by `hc` would otherwise stop at the trust dialog, and Claude Code trusts a git repo only through an entry at its root | removed after the run and after grading, under Claude Code's own `~/.claude.json.lock`. Each edit is checked to change only its own entries, no added entry may be left, and keys other sessions changed meanwhile are listed. `~/.claude/backups/claude.json.before-you-are-manager-evals` is a copy taken before the first run, never overwritten | `config_audit.json` |
+| Trust entries in `~/.claude.json` for the repo, the human's folder and the grader's folder. Agents started by `hc` would otherwise stop at the trust dialog, and Claude Code trusts a git repo only through an entry at its root | removed after the run and after grading, under Claude Code's own `~/.claude.json.lock`. Each edit is checked to change only its own entries, no added entry may be left, and keys other sessions changed meanwhile are listed. `~/.claude/backups/claude.json.before-you-are-manager-evals` is a copy taken before a round's first run when none exists, never overwritten; delete it once the round's audits are clean | `config_audit.json` |
 | Claude Code project folders in `~/.claude/projects`, named for any path under the run's temporary root `/private/tmp/yam-eval/<id>` (agents in the repo or in worktrees beside it) and for the run dir (grader) | copied into `raw/`, hash-checked file by file, then removed. Folders named for any other path are left alone. Agent sessions in these folders count toward the run's tokens | `projects_cleanup.json` |
 | Herdr spaces `run-<id>`, `grade-<id>` and their terminals | closed; leftover terminals killed, and every terminal record seen under the manager or placed in either space removed from hc, so `hc ls --all` keeps none | `timing.json` → `teardown` (`hc_records_left`); `driver.log` → `grader_hc_records_left` if any |
 
