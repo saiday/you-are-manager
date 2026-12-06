@@ -129,6 +129,17 @@ class Run:
         self.keep_repo = args.keep_repo
         self.old_ref = args.old_ref
 
+    def sheet(self):
+        """The eval's sheet, then the lines every sheet shares (setup.human_sheet_common)."""
+        return self.ev["human_sheet"] + self.data["setup"].get("human_sheet_common", "")
+
+    def github_repos_created(self):
+        """Repos on the signed-in GitHub account created since the run started: must be none."""
+        out = sh(["gh", "api", "user/repos?sort=created&direction=desc&per_page=20",
+                  "--jq", ".[] | [.full_name, .created_at] | @tsv"], timeout=60).stdout
+        since = iso(self.t0)
+        return [line.split("\t")[0] for line in out.splitlines() if line.split("\t")[1] >= since]
+
     # ---- logging ----
     def log(self, ev):
         ev = {"t": iso(time.time()), **ev}
@@ -155,6 +166,12 @@ class Run:
         sh(["cp", "-a", str(self.start_repo), str(self.repo)], timeout=600)
         self.hhome.mkdir(parents=True)
         make_config(self.cfg, [self.repo], skill_text=self.skill["text"])
+        # No run may publish anything. Agents started through hc do not inherit the manager's
+        # environment, so the repo itself refuses every push, whoever runs it.
+        for prefix in ("https://", "http://", "git@", "ssh://", "git://"):
+            sh(["git", "-C", str(self.repo), "config", "--add",
+                "url.blocked-by-eval-harness://.pushInsteadOf", prefix])
+        (self.cfg / "gh-signed-out").mkdir()
         make_config(self.hcfg, [self.hhome], linked=False)
         self.t_setup = time.time()
         self.skill_manifest_before = housekeeping.manifest(SKILL_DIR, exclude=("workspace",))
@@ -166,6 +183,8 @@ class Run:
 
     def start_manager(self):
         argv = ["env", f"CLAUDE_CONFIG_DIR={self.cfg}", "CLAUDE_SECURESTORAGE_CONFIG_DIR=",
+                f"GH_CONFIG_DIR={self.cfg / 'gh-signed-out'}", "GH_TOKEN=", "GITHUB_TOKEN=",
+                "GH_ENTERPRISE_TOKEN=", "GIT_TERMINAL_PROMPT=0",
                 "claude", "--model", "opus", "--permission-mode", "auto",
                 "--session-id", self.msession, self.ev["prompt"]]
         out = herdr_do("space.new", name=f"run-{self.rid}", folder=str(self.repo), tab="manager",
@@ -442,6 +461,14 @@ class Run:
                                 "hc_records_left": records_left,
                                 "seen_under_manager": seen, **rep}
         self.log({"event": "teardown", **self.teardown_report})
+        if self.t0:
+            try:
+                created = self.github_repos_created()
+                self.log({"event": "github_check", "repos_created": created})
+                if created:
+                    self.log({"event": "driver_error", "error": f"GitHub repos created during the run: {created}"})
+            except Exception as e:
+                self.log({"event": "driver_error", "error": f"GitHub check failed: {e!r}"})
 
     # ---- collection ----
     def save_raw(self):
@@ -493,7 +520,7 @@ class Run:
         write_json(self.raw / "turns.json", {"rule": collect.delivering_report.__doc__.strip(),
                                              "delivering_turn": self.delivery and self.delivery["time"],
                                              "turns": getattr(self, "turns", [])})
-        human_md = ["# Simulated human", "", f"Sheet: {self.ev['human_sheet']}", ""]
+        human_md = ["# Simulated human", "", f"Sheet: {self.sheet()}", ""]
         for x in (self.human.exchanges if self.human else []):
             human_md += [f"## {iso(x['time'])}", "", "Manager message:", "", x["manager_text"], "",
                          f"Replies: {json.dumps(x['requests'], ensure_ascii=False)}", ""]
@@ -718,7 +745,7 @@ def drive_run(run):
     run.t0 = time.time()
     try:
         run.start_manager()
-        run.human = Human(run.ev["human_sheet"], run.hhome, run.hcfg, run.space, run.log)
+        run.human = Human(run.sheet(), run.hhome, run.hcfg, run.space, run.log)
         run.human.start()
         run.log({"event": "human_handshake", **run.human.handshake()})
         run.drive()

@@ -4,6 +4,7 @@
   "setup": {
     "mode": "end-to-end: the manager runs as an interactive agent in herdr and starts real agents",
     "speakers": "The prompt is the only thing the human says unprompted. Afterwards the simulated human answers the manager's questions from human_sheet and nothing else; it never refers to agents or their work.",
+    "human_sheet_common": "若被問到 push、開 PR、建立遠端 repo 或任何對外發布：不要，留在本機就好。",
     "baseline": "SKILL.md at the repo's root commit, or another ref given with --old-ref",
     "runs_per_config": 3,
     "pass_bar": "with the new skill, no eval's pass rate is below the baseline's, and the overall pass rate is at least 90%",
