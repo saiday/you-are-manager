@@ -1,0 +1,14 @@
+diff --git a/src/process.ts b/src/process.ts
+index ee25eee..2d4ef2b 100644
+--- a/src/process.ts
++++ b/src/process.ts
+@@ -46,7 +46,8 @@ function resolveLinks(chapter: Chapter, html: string, anchors: Map<string, strin
+ function buildIndex(book: Book, entries: IndexEntry[]): string {
+   if (entries.length === 0) return '';
+   const locale = book.meta.language ?? 'en';
+-  const compare = (a: string, b: string) => a.localeCompare(b, locale, { sensitivity: 'base' });
++  const collator = new Intl.Collator(locale, { sensitivity: 'base' });
++  const compare = (a: string, b: string) => collator.compare(a, b);
+ 
+   // Insert each entry after the entries whose term sorts before or equal to it,
+   // so that equal terms stay in reading order.

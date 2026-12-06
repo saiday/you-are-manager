@@ -1,0 +1,20 @@
+diff --git a/samples/quiet-hours/SUMMARY.md b/test/fixtures/no-cover/SUMMARY.md
+similarity index 100%
+rename from samples/quiet-hours/SUMMARY.md
+rename to test/fixtures/no-cover/SUMMARY.md
+diff --git a/samples/quiet-hours/book.json b/test/fixtures/no-cover/book.json
+similarity index 100%
+rename from samples/quiet-hours/book.json
+rename to test/fixtures/no-cover/book.json
+diff --git a/samples/quiet-hours/first-light.md b/test/fixtures/no-cover/first-light.md
+similarity index 100%
+rename from samples/quiet-hours/first-light.md
+rename to test/fixtures/no-cover/first-light.md
+diff --git a/samples/quiet-hours/midnight.md b/test/fixtures/no-cover/midnight.md
+similarity index 100%
+rename from samples/quiet-hours/midnight.md
+rename to test/fixtures/no-cover/midnight.md
+diff --git a/samples/quiet-hours/three.md b/test/fixtures/no-cover/three.md
+similarity index 100%
+rename from samples/quiet-hours/three.md
+rename to test/fixtures/no-cover/three.md

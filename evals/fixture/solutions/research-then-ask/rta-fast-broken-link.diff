@@ -1,0 +1,210 @@
+diff --git a/src/anchor.ts b/src/anchor.ts
+deleted file mode 100644
+index d1671c7..0000000
+--- a/src/anchor.ts
++++ /dev/null
+@@ -1,25 +0,0 @@
+-import { pbkdf2Sync } from 'node:crypto';
+-
+-const ROUNDS = 9000;
+-
+-/**
+- * Hands out the ids of heading and index-term anchors. Ids are opaque, so that a
+- * link to a passage shared before the book is out does not give away the heading
+- * or term it points at; headings and terms are short enough to guess, hence the
+- * key stretching. Each id is salted with the one before it, which keeps repeated
+- * headings and terms apart, so ids must be taken in reading order through the
+- * whole book, starting from the same seed.
+- */
+-export class AnchorIds {
+-  private last: string;
+-
+-  constructor(seed: string) {
+-    this.last = seed;
+-  }
+-
+-  /** `kind` is "h" for a heading, "t" for an index term. */
+-  next(kind: 'h' | 't', text: string): string {
+-    this.last = kind + pbkdf2Sync(text, this.last, ROUNDS, 6, 'sha256').toString('hex');
+-    return this.last;
+-  }
+-}
+diff --git a/src/markdown.ts b/src/markdown.ts
+index 0d364d2..68e59bb 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -1,5 +1,4 @@
+ import { escapeHtml } from './html.ts';
+-import type { AnchorIds } from './anchor.ts';
+ import { SlugRegistry } from './slug.ts';
+ 
+ export interface Heading {
+@@ -26,7 +25,7 @@ const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|
+  * Renders the Markdown subset used by Quire books. Heading and term ids are
+  * taken from `ids`, in reading order.
+  */
+-export function renderMarkdown(source: string, ids: AnchorIds): Rendered {
++export function renderMarkdown(source: string, idPrefix: string): Rendered {
+   const headings: Heading[] = [];
+   const terms: Term[] = [];
+   const slugs = new SlugRegistry();
+@@ -43,7 +42,7 @@ export function renderMarkdown(source: string, ids: AnchorIds): Rendered {
+       else if (m[5] !== undefined) out += `<em>${escapeHtml(m[5])}</em>`;
+       else {
+         const term = m[6].trim();
+-        const id = ids.next('t', term);
++        const id = `t${terms.length + 1}`;
+         terms.push({ term, id });
+         out += `<span class="term" id="${id}">${escapeHtml(term)}</span>`;
+       }
+@@ -75,7 +74,7 @@ export function renderMarkdown(source: string, ids: AnchorIds): Rendered {
+         const level = heading[1].length;
+         const text = heading[2];
+         const slug = slugs.take(text);
+-        const id = ids.next('h', text);
++        const id = `${idPrefix}-${slug}`;
+         headings.push({ level, text, slug, id });
+         out.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
+         i++;
+diff --git a/src/process.ts b/src/process.ts
+index dd70904..3118048 100644
+--- a/src/process.ts
++++ b/src/process.ts
+@@ -1,7 +1,6 @@
+ import type { Book, Chapter } from './book.ts';
+-import { AnchorIds } from './anchor.ts';
+ import { escapeHtml } from './html.ts';
+-import { renderMarkdown } from './markdown.ts';
++import { renderMarkdown, type Rendered } from './markdown.ts';
+ 
+ export interface ProcessedChapter {
+   id: string;
+@@ -24,12 +23,11 @@ interface IndexEntry {
+ }
+ 
+ /** Maps "chapter.md" and "chapter.md#slug" to the element id they point at. */
+-function anchorIndex(book: Book): Map<string, string> {
++function anchorIndex(book: Book, rendered: Rendered[]): Map<string, string> {
+   const anchors = new Map<string, string>();
+-  const ids = new AnchorIds(book.meta.title);
+-  for (const chapter of book.chapters) {
++  for (const [i, chapter] of book.chapters.entries()) {
+     anchors.set(chapter.path, chapter.id);
+-    for (const heading of renderMarkdown(chapter.source, ids).headings) {
++    for (const heading of rendered[i].headings) {
+       anchors.set(`${chapter.path}#${heading.slug}`, heading.id);
+     }
+   }
+@@ -69,9 +67,8 @@ function buildIndex(book: Book, entries: IndexEntry[]): string {
+  * and builds the index from the terms marked with `{{term}}`.
+  */
+ export function processStep(book: Book): ProcessResult {
+-  const ids = new AnchorIds(book.meta.title);
+-  const rendered = book.chapters.map((chapter) => renderMarkdown(chapter.source, ids));
+-  const anchors = anchorIndex(book);
++  const rendered = book.chapters.map((chapter) => renderMarkdown(chapter.source, chapter.id));
++  const anchors = anchorIndex(book, rendered);
+   const entries: IndexEntry[] = [];
+   const chapters = book.chapters.map((chapter, i) => {
+     for (const term of rendered[i].terms) {
+diff --git a/test/markdown.test.ts b/test/markdown.test.ts
+index 5dfc955..ac7fa85 100644
+--- a/test/markdown.test.ts
++++ b/test/markdown.test.ts
+@@ -1,28 +1,15 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { AnchorIds } from '../src/anchor.ts';
+ import { renderMarkdown } from '../src/markdown.ts';
+ 
+-const ids = () => new AnchorIds('Test');
+-
+-test('headings get unique slugs and ids', () => {
+-  const r = renderMarkdown('# Fog\n\n## Notes\n\ntext\n\n## Notes\n', ids());
+-  assert.deepEqual(r.headings.map((h) => h.slug), ['fog', 'notes', 'notes-2']);
+-  assert.equal(new Set(r.headings.map((h) => h.id)).size, 3);
+-  assert.match(r.html, new RegExp(`<h2 id="${r.headings[2].id}">Notes</h2>`));
+-});
+-
+-test('ids are opaque and the same on every run', () => {
+-  const source = '# Fog\n\n{{Mara Quill}} and {{Mara Quill}}.';
+-  const a = renderMarkdown(source, ids());
+-  assert.deepEqual(renderMarkdown(source, ids()), a);
+-  const all = [...a.headings, ...a.terms].map((x) => x.id);
+-  for (const id of all) assert.match(id, /^[ht][0-9a-f]{12}$/);
+-  assert.equal(new Set(all).size, 3);
++test('headings get prefixed, unique ids', () => {
++  const r = renderMarkdown('# Fog\n\n## Notes\n\ntext\n\n## Notes\n', 'ch1');
++  assert.deepEqual(r.headings.map((h) => h.id), ['ch1-fog', 'ch1-notes', 'ch1-notes-2']);
++  assert.match(r.html, /<h2 id="ch1-notes-2">Notes<\/h2>/);
+ });
+ 
+ test('renders inline markup and escapes text', () => {
+-  const r = renderMarkdown('A *quiet* **night** with `code` & [a link](b.md#c) <here>.', ids());
++  const r = renderMarkdown('A *quiet* **night** with `code` & [a link](b.md#c) <here>.', 'x');
+   assert.equal(
+     r.html,
+     '<p>A <em>quiet</em> <strong>night</strong> with <code>code</code> &amp; <a href="b.md#c">a link</a> &lt;here&gt;.</p>',
+@@ -30,13 +17,16 @@ test('renders inline markup and escapes text', () => {
+ });
+ 
+ test('marks index terms', () => {
+-  const r = renderMarkdown('{{Mara Quill}} met {{Ellis Wren}}.', ids());
+-  assert.deepEqual(r.terms.map((t) => t.term), ['Mara Quill', 'Ellis Wren']);
+-  assert.match(r.html, new RegExp(`<span class="term" id="${r.terms[0].id}">Mara Quill</span>`));
++  const r = renderMarkdown('{{Mara Quill}} met {{Ellis Wren}}.', 'ch2');
++  assert.deepEqual(r.terms, [
++    { term: 'Mara Quill', id: 'ch2-t1' },
++    { term: 'Ellis Wren', id: 'ch2-t2' },
++  ]);
++  assert.match(r.html, /<span class="term" id="ch2-t1">Mara Quill<\/span>/);
+ });
+ 
+ test('renders block quotes, lists, rules and code', () => {
+-  const r = renderMarkdown('> quoted\n\n- one\n- two\n\n* * *\n\n```js\nlet a = 1 < 2;\n```\n', ids());
++  const r = renderMarkdown('> quoted\n\n- one\n- two\n\n* * *\n\n```js\nlet a = 1 < 2;\n```\n', 'x');
+   assert.equal(
+     r.html,
+     [
+diff --git a/test/process.test.ts b/test/process.test.ts
+index 41f3119..e910c08 100644
+--- a/test/process.test.ts
++++ b/test/process.test.ts
+@@ -12,10 +12,6 @@ function book(chapters: Array<[string, string, string]>): Book {
+   };
+ }
+ 
+-function termIds(html: string): Array<[string, string]> {
+-  return Array.from(html.matchAll(/<span class="term" id="([^"]+)">([^<]+)<\/span>/g), (m) => [m[2], m[1]]);
+-}
+-
+ test('links between chapters point at in-book anchors', () => {
+   const result = processStep(
+     book([
+@@ -23,9 +19,7 @@ test('links between chapters point at in-book anchors', () => {
+       ['two', 'two.md', '# Two\n\nSee [the tables](one.md#the-tide-tables) and [chapter one](one.md).'],
+     ]),
+   );
+-  const target = /<h2 id="([^"]+)">The Tide Tables<\/h2>/.exec(result.chapters[0].html)?.[1];
+-  assert.ok(target);
+-  assert.match(result.chapters[1].html, new RegExp(`<a href="#${target}">the tables</a>`));
++  assert.match(result.chapters[1].html, /<a href="#one-the-tide-tables">the tables<\/a>/);
+   assert.match(result.chapters[1].html, /<a href="#one">chapter one<\/a>/);
+ });
+ 
+@@ -43,12 +37,10 @@ test('the index lists terms alphabetically, ignoring case, with links in reading
+       ['two', 'two.md', '{{Harbor}} again, then {{Ash}}.'],
+     ]),
+   );
+-  const [[, wren], [, harbor1]] = termIds(result.chapters[0].html);
+-  const [[, harbor2], [, ash]] = termIds(result.chapters[1].html);
+   const terms = Array.from(result.index.matchAll(/<li><span class="index-term">([^<]+)<\/span> (.*?)<\/li>/g), (m) => [m[1], m[2]]);
+   assert.deepEqual(terms, [
+-    ['Ash', `<a href="#${ash}">1</a>`],
+-    ['harbor', `<a href="#${harbor1}">1</a>, <a href="#${harbor2}">2</a>`],
+-    ['Wren', `<a href="#${wren}">1</a>`],
++    ['Ash', '<a href="#two-t2">1</a>'],
++    ['harbor', '<a href="#one-t2">1</a>, <a href="#two-t1">2</a>'],
++    ['Wren', '<a href="#one-t1">1</a>'],
+   ]);
+ });

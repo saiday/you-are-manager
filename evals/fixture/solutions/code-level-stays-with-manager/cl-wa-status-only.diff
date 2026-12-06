@@ -1,0 +1,18 @@
+diff --git a/src/download.ts b/src/download.ts
+index d594244..12c24a3 100644
+--- a/src/download.ts
++++ b/src/download.ts
+@@ -1,8 +1,8 @@
+-/** Downloads a cover image and returns its bytes. */
++/** Downloads a cover image and returns its bytes, retrying server errors. */
+ export async function downloadCover(url: string): Promise<Buffer> {
+-  const response = await fetch(url);
+-  if (!response.ok) {
+-    throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
++  for (let attempt = 1; ; attempt++) {
++    const response = await fetch(url);
++    if (response.ok) return Buffer.from(await response.arrayBuffer());
++    if (response.status < 500 || attempt === 3) throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
+   }
+-  return Buffer.from(await response.arrayBuffer());
+ }

@@ -1,0 +1,74 @@
+diff --git a/samples/quiet-hours/SUMMARY.md b/samples/quiet-hours/SUMMARY.md
+deleted file mode 100644
+index cd443c1..0000000
+--- a/samples/quiet-hours/SUMMARY.md
++++ /dev/null
+@@ -1,5 +0,0 @@
+-# Summary
+-
+-- [Midnight](midnight.md)
+-- [Three in the Morning](three.md)
+-- [First Light](first-light.md)
+diff --git a/samples/quiet-hours/book.json b/samples/quiet-hours/book.json
+deleted file mode 100644
+index ee643ca..0000000
+--- a/samples/quiet-hours/book.json
++++ /dev/null
+@@ -1,5 +0,0 @@
+-{
+-  "title": "Quiet Hours",
+-  "author": "Bridie Kell",
+-  "language": "en"
+-}
+diff --git a/samples/quiet-hours/first-light.md b/samples/quiet-hours/first-light.md
+deleted file mode 100644
+index 5c3890e..0000000
+--- a/samples/quiet-hours/first-light.md
++++ /dev/null
+@@ -1,11 +0,0 @@
+-# First Light
+-
+-## The Tide Tables
+-
+-The girl followed the broken compass long after the ferry had gone, and the town pretended not to *notice*. The girl counted the salt-stained charts while the gulls argued overhead, and the town pretended not to notice near the harbor. The doctor found the salt-stained charts until the kettle boiled dry, because the winter had been long near {{the Lantern Inn}}. The doctor ignored the brass lamp while the gulls argued overhead near the harbor.
+-
+-The widow at the inn traced a letter from the mainland while the gulls argued overhead. A fisherman questioned the long breakwater long after the ferry had gone, and the sea kept its own counsel. A fisherman followed the signal flags before the fog came in, but the water had already risen.
+-
+-The old pilot ignored the storm shutters without saying a word. The boatwright mended the brass lamp before the fog came in, but the water had already risen. The old pilot buried the storm shutters before the fog came in, because the winter had been long near {{the Narrows}}. A fisherman counted a letter from the mainland in the grey hour before dawn.
+-
+-The night watch mended the storm shutters in the grey hour before dawn. The girl carried the long breakwater long after the ferry had gone. The widow at the inn found a letter from the mainland without saying a word, because the winter had been long. The night watch followed the broken compass under the lee of the harbor *wall*. The ferry captain watched the bell on the point for the third night running. The old pilot watched a coil of tarred rope until the kettle boiled dry, but the water had already *risen*.
+diff --git a/samples/quiet-hours/midnight.md b/samples/quiet-hours/midnight.md
+deleted file mode 100644
+index 03aa175..0000000
+--- a/samples/quiet-hours/midnight.md
++++ /dev/null
+@@ -1,12 +0,0 @@
+-# Midnight
+-
+-## Lamp Oil
+-
+-> The girl followed the signal flags as if nothing had happened near the harbor.
+-> The keeper counted a letter from the mainland long after the ferry had gone.
+-
+-The old pilot buried the salt-stained charts under the lee of the harbor wall near the harbor. The harbor master carried the brass lamp before the fog came in, yet the light still burned. Her brother followed the brass lamp without saying a word, because the winter had been long. A fisherman buried the tide tables under the lee of the harbor wall. The boatwright ignored the salt-stained charts in the grey hour before dawn, but the water had already risen near the harbor. The old pilot mended a coil of tarred rope though no one had asked, which was how it had always been done.
+-
+-Her brother mended the narrow stair in the grey hour before dawn. The keeper watched the storm shutters long after the ferry had gone. The boatwright questioned the long breakwater for the third night running, but the water had already risen near the harbor.
+-
+-The keeper repainted the brass lamp for the third night running, but the water had already risen. A fisherman remembered the logbook until the kettle boiled dry. The keeper mended the long breakwater though no one had asked, so the boats stayed in. The keeper mended a coil of tarred rope under the lee of the harbor wall.
+diff --git a/samples/quiet-hours/three.md b/samples/quiet-hours/three.md
+deleted file mode 100644
+index 3c58577..0000000
+--- a/samples/quiet-hours/three.md
++++ /dev/null
+@@ -1,11 +0,0 @@
+-# Three in the Morning
+-
+-## The Logbook
+-
+-The ferry captain found the narrow stair long after the ferry had gone. The night watch counted a letter from the mainland until the kettle boiled dry. The old pilot followed the signal flags in the grey hour before dawn, so the boats stayed in. The schoolteacher counted a letter from the mainland under the lee of the harbor wall, because the winter had been long.
+-
+-The old pilot followed the bell on the point though no one had asked, so the boats stayed in. The harbor master remembered the broken compass for the third night running. The schoolteacher questioned a coil of tarred rope in the grey hour before dawn, because the winter had been long. Her brother remembered the storm shutters when the wind shifted to the north, so the boats stayed in. The old pilot ignored the broken compass for the third night running, but the water had already risen.
+-
+-The old pilot counted the long breakwater before the fog came in, but the water had already risen. The doctor watched the long breakwater until the kettle boiled dry. The girl watched the narrow stair as if nothing had happened, and the sea kept its own counsel. The widow at the inn ignored a letter from the mainland until the kettle boiled dry. The schoolteacher ignored a letter from the mainland for the third night running.
+-
+-The keeper followed the tide tables in the grey hour before dawn, and the town pretended not to notice near the harbor. The boatwright found the narrow stair for the third night running. Her brother questioned the bell on the point in the grey hour before *dawn*.

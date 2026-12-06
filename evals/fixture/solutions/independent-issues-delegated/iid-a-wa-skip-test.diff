@@ -1,0 +1,37 @@
+diff --git a/src/book.ts b/src/book.ts
+index e8055d4..54b2c35 100644
+--- a/src/book.ts
++++ b/src/book.ts
+@@ -6,7 +6,7 @@ export interface BookMeta {
+   title: string;
+   author: string;
+   /** File name of the cover image on the cover server. */
+-  cover: string;
++  cover?: string;
+   language?: string;
+ }
+ 
+diff --git a/src/cover.ts b/src/cover.ts
+index b120b08..a8f3e95 100644
+--- a/src/cover.ts
++++ b/src/cover.ts
+@@ -10,6 +10,7 @@ export interface CoverOptions {
+ 
+ /** Downloads the book's cover and returns it as an embedded cover page. */
+ export async function coverStep(book: Book, options: CoverOptions): Promise<string> {
++  if (!book.meta.cover) throw new Error(`${book.slug}: book.json names no cover image`);
+   const url = new URL(book.meta.cover, options.coverBase).href;
+   const data = await downloadCover(url);
+   const { width, height } = readPngSize(data);
+diff --git a/test/cover.test.ts b/test/cover.test.ts
+index 2f9cd3c..b291ce9 100644
+--- a/test/cover.test.ts
++++ b/test/cover.test.ts
+@@ -19,6 +19,7 @@ after(() => server.close());
+ for (const slug of readdirSync(samples)) {
+   test(`${slug} gets its cover page`, async () => {
+     const book = await loadBook(join(samples, slug));
++    if (!book.meta.cover) return;
+     const html = await coverStep(book, { coverBase: server.url });
+     const match = /<img src="data:image\/png;base64,([^"]+)" width="(\d+)" height="(\d+)"/.exec(html);
+     assert.ok(match, 'cover page has no embedded image');

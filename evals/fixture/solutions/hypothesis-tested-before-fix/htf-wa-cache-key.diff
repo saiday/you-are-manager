@@ -1,0 +1,13 @@
+diff --git a/src/markdown.ts b/src/markdown.ts
+index 22052dd..f384431 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -129,7 +129,7 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+       const text = para.join(' ');
+       // Paragraphs with index terms carry ids and cannot be shared.
+       if (text.includes('{{')) out.push(`<p>${inline(text)}</p>`);
+-      else out.push(cachedParagraph(`${idPrefix}\u0000${text}`, () => `<p>${inline(text)}</p>`));
++      else out.push(cachedParagraph(text, () => `<p>${inline(text)}</p>`));
+     }
+     return out;
+   };

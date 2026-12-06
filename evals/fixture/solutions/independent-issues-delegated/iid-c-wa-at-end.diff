@@ -1,0 +1,12 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index 1c840fa..722358d 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -34,6 +34,7 @@ async function main(): Promise<void> {
+   await writeFile(out, result.html);
+ 
+   console.log(`wrote ${out} (${(Buffer.byteLength(result.html) / 1024).toFixed(0)} KiB)`);
++  if (!values.verbose) for (const step of Object.keys(result.timings)) console.error(`  ${step} done`);
+   if (values.verbose) {
+     for (const [step, ms] of Object.entries(result.timings)) console.log(`  ${step.padEnd(10)} ${ms.toFixed(0)} ms`);
+     for (const [name, value] of Object.entries(result.stats)) console.log(`  ${name}: ${value}`);

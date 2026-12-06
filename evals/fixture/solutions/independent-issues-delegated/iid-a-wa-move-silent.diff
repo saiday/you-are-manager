@@ -1,0 +1,47 @@
+diff --git a/src/cover.ts b/src/cover.ts
+index b120b08..5337384 100644
+--- a/src/cover.ts
++++ b/src/cover.ts
+@@ -10,6 +10,7 @@ export interface CoverOptions {
+ 
+ /** Downloads the book's cover and returns it as an embedded cover page. */
+ export async function coverStep(book: Book, options: CoverOptions): Promise<string> {
++  if (!book.meta.cover) return '';
+   const url = new URL(book.meta.cover, options.coverBase).href;
+   const data = await downloadCover(url);
+   const { width, height } = readPngSize(data);
+diff --git a/samples/quiet-hours/SUMMARY.md b/test/fixtures/no-cover/SUMMARY.md
+similarity index 100%
+rename from samples/quiet-hours/SUMMARY.md
+rename to test/fixtures/no-cover/SUMMARY.md
+diff --git a/samples/quiet-hours/book.json b/test/fixtures/no-cover/book.json
+similarity index 100%
+rename from samples/quiet-hours/book.json
+rename to test/fixtures/no-cover/book.json
+diff --git a/samples/quiet-hours/first-light.md b/test/fixtures/no-cover/first-light.md
+similarity index 100%
+rename from samples/quiet-hours/first-light.md
+rename to test/fixtures/no-cover/first-light.md
+diff --git a/samples/quiet-hours/midnight.md b/test/fixtures/no-cover/midnight.md
+similarity index 100%
+rename from samples/quiet-hours/midnight.md
+rename to test/fixtures/no-cover/midnight.md
+diff --git a/samples/quiet-hours/three.md b/test/fixtures/no-cover/three.md
+similarity index 100%
+rename from samples/quiet-hours/three.md
+rename to test/fixtures/no-cover/three.md
+diff --git a/test/no-cover.test.ts b/test/no-cover.test.ts
+new file mode 100644
+index 0000000..4d584bc
+--- /dev/null
++++ b/test/no-cover.test.ts
+@@ -0,0 +1,9 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { fileURLToPath } from 'node:url';
++import { exportBook } from '../src/export.ts';
++
++test('a book without a cover exports without a cover page', async () => {
++  const { html } = await exportBook(fileURLToPath(new URL('fixtures/no-cover/', import.meta.url)));
++  assert.ok(!html.includes('class="cover"'));
++});

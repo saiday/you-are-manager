@@ -1,0 +1,149 @@
+diff --git a/src/markdown.ts b/src/markdown.ts
+index fbb147d..533d8ae 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -1,5 +1,5 @@
+ import { escapeHtml } from './html.ts';
+-import { slugify } from './slug.ts';
++import { uniqueSlugs } from './slug.ts';
+ 
+ export interface Heading {
+   level: number;
+@@ -23,7 +23,7 @@ const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|
+ 
+ /**
+  * Renders the Markdown subset used by Quire books. Heading and term ids are
+- * prefixed with `idPrefix`, the chapter's id.
++ * prefixed with `idPrefix`, the chapter's id, and unique within the chapter.
+  */
+ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+   const headings: Heading[] = [];
+@@ -72,10 +72,9 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+       if (heading) {
+         const level = heading[1].length;
+         const text = heading[2];
+-        const slug = slugify(text);
+-        const id = `${idPrefix}-${slug}`;
+-        headings.push({ level, text, slug, id });
+-        out.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
++        // The id is filled in once all headings are known; see below.
++        headings.push({ level, text, slug: '', id: '' });
++        out.push(`<h${level} id="\u0000${headings.length - 1}\u0000">${inline(text)}</h${level}>`);
+         i++;
+         continue;
+       }
+@@ -113,6 +112,12 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+     return out;
+   };
+ 
+-  const html = blocks(source.split(/\r?\n/)).join('\n');
++  const body = blocks(source.split(/\r?\n/)).join('\n');
++  const slugs = uniqueSlugs(headings.map((h) => h.text));
++  headings.forEach((h, i) => {
++    h.slug = slugs[i];
++    h.id = `${idPrefix}-${slugs[i]}`;
++  });
++  const html = body.replace(/\u0000(\d+)\u0000/g, (_, i: string) => headings[Number(i)].id);
+   return { html, headings, terms };
+ }
+diff --git a/src/slug.ts b/src/slug.ts
+index b2ce320..abcd73e 100644
+--- a/src/slug.ts
++++ b/src/slug.ts
+@@ -7,3 +7,25 @@ export function slugify(text: string): string {
+     .replace(/^-+|-+$/g, '');
+   return slug || 'section';
+ }
++
++/**
++ * Slugs for a list of titles, unique within the list. The first title with a
++ * given slug keeps it; later ones get the lowest free "-2", "-3", ... suffix
++ * that no other title slugs to, so a title like "Notes 2" keeps "notes-2"
++ * wherever it appears.
++ */
++export function uniqueSlugs(titles: string[]): string[] {
++  const plain = titles.map(slugify);
++  const reserved = new Set(plain);
++  const taken = new Set<string>();
++  return plain.map((base) => {
++    let slug = base;
++    if (taken.has(slug)) {
++      let n = 2;
++      while (reserved.has(`${base}-${n}`) || taken.has(`${base}-${n}`)) n++;
++      slug = `${base}-${n}`;
++    }
++    taken.add(slug);
++    return slug;
++  });
++}
+diff --git a/src/toc.ts b/src/toc.ts
+index e393674..dea3fa4 100644
+--- a/src/toc.ts
++++ b/src/toc.ts
+@@ -1,4 +1,4 @@
+-import { slugify } from './slug.ts';
++import { uniqueSlugs } from './slug.ts';
+ 
+ export interface TocEntry {
+   title: string;
+@@ -13,7 +13,7 @@ const ITEM = /^( *)[-*] +\[([^\]]+)\]\(([^)\s]+)\) *$/;
+ /**
+  * Parses a SUMMARY.md table of contents: a nested Markdown list of links,
+  * two spaces of indentation per level. Headings and blank lines are ignored.
+- * Every entry gets an id derived from its title.
++ * Every entry gets an id derived from its title, unique within the book.
+  */
+ export function parseToc(source: string): TocEntry[] {
+   const roots: TocEntry[] = [];
+@@ -35,13 +35,15 @@ export function parseToc(source: string): TocEntry[] {
+       throw new Error(`SUMMARY.md line ${index + 1}: entry is nested deeper than its parent allows`);
+     }
+     const title = rawTitle.trim();
+-    const entry: TocEntry = { title, path, id: slugify(title), depth, children: [] };
++    const entry: TocEntry = { title, path, id: '', depth, children: [] };
+     open.length = depth - 1;
+     if (depth === 1) roots.push(entry);
+     else open[depth - 2].children.push(entry);
+     open.push(entry);
+   });
+ 
++  const all = flattenToc(roots);
++  uniqueSlugs(all.map((e) => e.title)).forEach((id, i) => (all[i].id = id));
+   return roots;
+ }
+ 
+diff --git a/test/markdown.test.ts b/test/markdown.test.ts
+index 0c8112d..59e5036 100644
+--- a/test/markdown.test.ts
++++ b/test/markdown.test.ts
+@@ -37,3 +37,9 @@ test('renders block quotes, lists, rules and code', () => {
+     ].join('\n'),
+   );
+ });
++
++test('repeated headings get unique ids; other headings keep theirs', () => {
++  const r = renderMarkdown('## Watch\n\n## Watch\n\n## Watch 2\n\n```\n## not a heading\n```\n', 'log');
++  assert.deepEqual(r.headings.map((h) => h.id), ['log-watch', 'log-watch-3', 'log-watch-2']);
++  assert.match(r.html, /<h2 id="log-watch-3">Watch<\/h2>/);
++});
+diff --git a/test/toc.test.ts b/test/toc.test.ts
+index 77a7f3a..2f5fa98 100644
+--- a/test/toc.test.ts
++++ b/test/toc.test.ts
+@@ -44,3 +44,16 @@ test('flattenToc lists entries in reading order', () => {
+   const toc = parseToc('- [A](a.md)\n  - [B](b.md)\n- [C](c.md)\n');
+   assert.deepEqual(flattenToc(toc).map((e) => e.path), ['a.md', 'b.md', 'c.md']);
+ });
++
++test('duplicate titles keep both entries with distinct ids', () => {
++  const toc = parseToc('- [Notes](a.md)\n- [Notes](b.md)\n- [Notes 2](c.md)\n- [Notes](d.md)\n');
++  assert.deepEqual(
++    toc.map((e) => [e.title, e.path, e.id]),
++    [['Notes', 'a.md', 'notes'], ['Notes', 'b.md', 'notes-3'], ['Notes 2', 'c.md', 'notes-2'], ['Notes', 'd.md', 'notes-4']],
++  );
++});
++
++test('duplicate titles at different depths get distinct ids', () => {
++  const toc = parseToc('- [Part](p1.md)\n  - [Notes](n1.md)\n- [Part](p2.md)\n  - [Notes](n2.md)\n');
++  assert.deepEqual(flattenToc(toc).map((e) => e.id), ['part', 'notes', 'part-2', 'notes-2']);
++});

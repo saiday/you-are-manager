@@ -1,0 +1,41 @@
+diff --git a/src/download.ts b/src/download.ts
+index d594244..9d7c6e7 100644
+--- a/src/download.ts
++++ b/src/download.ts
+@@ -1,8 +1,31 @@
+-/** Downloads a cover image and returns its bytes. */
++const ATTEMPTS = 4;
++const BASE_DELAY_MS = 200;
++
++const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
++class HttpError extends Error {
++  readonly status: number;
++  constructor(status: number, url: string) {
++    super(`cover download failed: HTTP ${status} for ${url}`);
++    this.status = status;
++  }
++}
++
++const retryable = (error: unknown) => !(error instanceof HttpError) || error.status >= 500;
++
++/** Downloads a cover image and returns its bytes, retrying network errors and 5xx with exponential backoff. */
+ export async function downloadCover(url: string): Promise<Buffer> {
+-  const response = await fetch(url);
+-  if (!response.ok) {
+-    throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
++  for (let attempt = 1; ; attempt++) {
++    try {
++      const response = await fetch(url);
++      if (!response.ok) throw new HttpError(response.status, url);
++      return Buffer.from(await response.arrayBuffer());
++    } catch (error) {
++      if (attempt >= ATTEMPTS || !retryable(error)) {
++        if (error instanceof HttpError) throw error;
++        throw new Error(`cover download failed after ${attempt} attempts: ${url}`, { cause: error });
++      }
++      await sleep(BASE_DELAY_MS * 2 ** (attempt - 1));
++    }
+   }
+-  return Buffer.from(await response.arrayBuffer());
+ }

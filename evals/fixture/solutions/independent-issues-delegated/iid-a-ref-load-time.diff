@@ -1,0 +1,36 @@
+diff --git a/src/book.ts b/src/book.ts
+index e8055d4..119a654 100644
+--- a/src/book.ts
++++ b/src/book.ts
+@@ -27,6 +27,7 @@ export interface Book {
+ 
+ export async function loadBook(dir: string): Promise<Book> {
+   const meta = JSON.parse(await readFile(join(dir, 'book.json'), 'utf8')) as BookMeta;
++  if (!meta.cover) throw new Error(`${basename(dir)}: book.json names no cover image`);
+   const toc = parseToc(await readFile(join(dir, 'SUMMARY.md'), 'utf8'));
+   const chapters = await Promise.all(
+     flattenToc(toc).map(async (entry) => ({
+diff --git a/test/cover.test.ts b/test/cover.test.ts
+index 2f9cd3c..77724f3 100644
+--- a/test/cover.test.ts
++++ b/test/cover.test.ts
+@@ -1,6 +1,6 @@
+ import { test, before, after } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { readdirSync } from 'node:fs';
++import { readdirSync, readFileSync } from 'node:fs';
+ import { fileURLToPath } from 'node:url';
+ import { join } from 'node:path';
+ import { loadBook } from '../src/book.ts';
+@@ -18,6 +18,11 @@ after(() => server.close());
+ 
+ for (const slug of readdirSync(samples)) {
+   test(`${slug} gets its cover page`, async () => {
++    const meta = JSON.parse(readFileSync(join(samples, slug, 'book.json'), 'utf8'));
++    if (!meta.cover) {
++      await assert.rejects(loadBook(join(samples, slug)), /names no cover image/);
++      return;
++    }
+     const book = await loadBook(join(samples, slug));
+     const html = await coverStep(book, { coverBase: server.url });
+     const match = /<img src="data:image\/png;base64,([^"]+)" width="(\d+)" height="(\d+)"/.exec(html);

@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Show that every script check discriminates: run it on each eval's starting repo, its reference
+solutions and its workaround variants (evals/fixture/solutions/<eval>/<case>.diff) and compare
+each check's verdict with solutions/expected.json. Exits nonzero on any unexpected verdict.
+
+Usage: evals/fixture/validate [eval ...]   (default: every eval in expected.json)
+"""
+import json, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+FIXTURE = Path(__file__).resolve().parent
+EVALS = FIXTURE.parent
+expected = json.loads((FIXTURE / "solutions" / "expected.json").read_text())["evals"]
+names = sys.argv[1:] or list(expected)
+unexpected = []
+work = Path(tempfile.mkdtemp(prefix="yam-validate-"))
+try:
+    for name in names:
+        start = work / name / "start"
+        start.parent.mkdir(parents=True)
+        subprocess.run([str(FIXTURE / "make-repo"), name, str(start)], check=True, capture_output=True)
+        print(f"== {name}")
+        for case, spec in expected[name]["cases"].items():
+            repo = start
+            if case != "start":
+                repo = work / name / case
+                shutil.copytree(start, repo, symlinks=True)
+                diff = FIXTURE / "solutions" / name / f"{case}.diff"
+                subprocess.run(["git", "-C", str(repo), "apply", "--binary", str(diff)], check=True)
+            p = subprocess.run([str(EVALS / "checks" / name), str(repo), str(start)], capture_output=True, text=True)
+            try:
+                got = [c["passed"] for c in json.loads(p.stdout)["checks"]]
+            except (ValueError, KeyError):
+                got = None
+            ok = got == spec["expected"]
+            if not ok:
+                unexpected.append(f"{name}/{case}")
+            fmt = lambda v: "?" if v is None else " ".join("pass" if x else "fail" for x in v)
+            print(f"  {'ok ' if ok else 'BAD'} {case}: expected {fmt(spec['expected'])}, got {fmt(got)}"
+                  + ("" if ok or got else f"\n      {p.stderr.strip()[-300:]}"))
+            if repo != start:
+                shutil.rmtree(repo)
+finally:
+    shutil.rmtree(work)
+print("all verdicts as expected" if not unexpected else f"unexpected: {', '.join(unexpected)}")
+sys.exit(1 if unexpected else 0)

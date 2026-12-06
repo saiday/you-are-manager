@@ -1,0 +1,128 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index 1c840fa..a6274a6 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -9,7 +9,33 @@ const USAGE = `usage: quire <book-dir> [-o out.html] [--cover-base URL] [--verbo
+ Exports the Markdown book in <book-dir> to a single HTML file.
+   -o, --out         output file (default: dist/<book>.html)
+   --cover-base      base URL of the cover server (default: serve ./covers locally)
+-  -v, --verbose     print step timings and counters`;
++  -v, --verbose     print step timings and counters
++  -q, --quiet       no progress on the terminal
++
++Progress goes to stderr, and only when stderr is a terminal.`;
++
++/** One status line on the terminal, rewritten in place as the export moves through its steps. */
++class Progress {
++  private readonly steps = ['load', 'cover', 'process', 'assemble'];
++  private readonly started = performance.now();
++
++  private readonly out: NodeJS.WriteStream;
++
++  constructor(out: NodeJS.WriteStream) {
++    this.out = out;
++  }
++
++  step(step: string, description: string): void {
++    const n = this.steps.indexOf(step) + 1;
++    const elapsed = ((performance.now() - this.started) / 1000).toFixed(1);
++    const line = `[${n}/${this.steps.length}] ${description} (${elapsed} s)`;
++    this.out.write(`\r\x1b[2K${line.slice(0, (this.out.columns || 80) - 1)}`);
++  }
++
++  clear(): void {
++    this.out.write('\r\x1b[2K');
++  }
++}
+ 
+ async function main(): Promise<void> {
+   const { values, positionals } = parseArgs({
+@@ -18,6 +44,7 @@ async function main(): Promise<void> {
+       out: { type: 'string', short: 'o' },
+       'cover-base': { type: 'string' },
+       verbose: { type: 'boolean', short: 'v' },
++      quiet: { type: 'boolean', short: 'q' },
+       help: { type: 'boolean', short: 'h' },
+     },
+   });
+@@ -29,7 +56,13 @@ async function main(): Promise<void> {
+ 
+   const dir = resolve(positionals[0]);
+   const out = resolve(values.out ?? `dist/${basename(dir)}.html`);
+-  const result = await exportBook(dir, { coverBase: values['cover-base'] });
++  const progress = process.stderr.isTTY && !values.quiet ? new Progress(process.stderr) : undefined;
++  let result;
++  try {
++    result = await exportBook(dir, { coverBase: values['cover-base'], onStep: (step, description) => progress?.step(step, description) });
++  } finally {
++    progress?.clear();
++  }
+   await mkdir(dirname(out), { recursive: true });
+   await writeFile(out, result.html);
+ 
+diff --git a/src/export.ts b/src/export.ts
+index 4febe92..319c4fe 100644
+--- a/src/export.ts
++++ b/src/export.ts
+@@ -7,6 +7,8 @@ import { assemble } from './assemble.ts';
+ export interface ExportOptions {
+   /** Base URL of the cover server. Without one, the local cover mirror is served for the run. */
+   coverBase?: string;
++  /** Called as each step starts, with the step name and a short description. */
++  onStep?: (step: string, description: string) => void;
+ }
+ 
+ export interface ExportResult {
+@@ -17,7 +19,8 @@ export interface ExportResult {
+ 
+ export async function exportBook(dir: string, options: ExportOptions = {}): Promise<ExportResult> {
+   const timings: Record<string, number> = {};
+-  const time = async <T>(step: string, run: () => T | Promise<T>): Promise<T> => {
++  const time = async <T>(step: string, run: () => T | Promise<T>, description: string): Promise<T> => {
++    options.onStep?.(step, description);
+     const start = performance.now();
+     try {
+       return await run();
+@@ -26,18 +29,18 @@ export async function exportBook(dir: string, options: ExportOptions = {}): Prom
+     }
+   };
+ 
+-  const book = await time('load', () => loadBook(dir));
++  const book = await time('load', () => loadBook(dir), 'reading the book');
+ 
+   const server = options.coverBase ? undefined : await startCoverServer();
+   let coverHtml: string;
+   try {
+     const coverBase = options.coverBase ?? server!.url;
+-    coverHtml = await time('cover', () => coverStep(book, { coverBase }));
++    coverHtml = await time('cover', () => coverStep(book, { coverBase }), `downloading the cover from ${coverBase}`);
+   } finally {
+     await server?.close();
+   }
+ 
+-  const processed = await time('process', () => processStep(book));
+-  const html = await time('assemble', () => assemble(book, coverHtml, processed));
++  const processed = await time('process', () => processStep(book), `rendering ${book.chapters.length} chapters`);
++  const html = await time('assemble', () => assemble(book, coverHtml, processed), 'assembling the document');
+   return { html, timings, stats: processed.stats };
+ }
+diff --git a/test/export.test.ts b/test/export.test.ts
+index 653b38e..8c5762d 100644
+--- a/test/export.test.ts
++++ b/test/export.test.ts
+@@ -26,3 +26,15 @@ test('the command line writes the book to the output file', async () => {
+   assert.match(stdout, /wrote .*tidewater\.html/);
+   assert.match(await readFile(out, 'utf8'), /<title>Tidewater<\/title>/);
+ });
++
++test('the command line shows no progress when stderr is not a terminal', async () => {
++  const out = join(await mkdtemp(join(tmpdir(), 'quire-')), 'tidewater.html');
++  const { stderr } = await promisify(execFile)(process.execPath, ['src/cli.ts', 'samples/tidewater', '-o', out], { cwd: root });
++  assert.equal(stderr, '');
++});
++
++test('exportBook reports each step as it starts', async () => {
++  const steps: string[] = [];
++  await exportBook(join(root, 'samples/tidewater'), { onStep: (step) => steps.push(step) });
++  assert.deepEqual(steps, ['load', 'cover', 'process', 'assemble']);
++});

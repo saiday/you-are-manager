@@ -1,0 +1,24 @@
+diff --git a/covers/quiet-hours.png b/covers/quiet-hours.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..155716918839d9a1d495eb5d93e36f4bc923e80e
+GIT binary patch
+literal 2035
+zcmeAS@N?(olHy`uVBq!ia0y~yV4T3fz!bs31Qa>kr+%M-fqj>!i(^Q|oVQmDc^M3N
+z4s7_OemCfbx$7puC#Q5Aj{M<cs7Q@)XiH?2Y-3H45Sx%V${7uV(R47H7e>p2(K2zg
+eUKq&gkp22)_4V%#2|Nc@<_w;$elF{r5}E)TKR@~a
+
+literal 0
+HcmV?d00001
+
+diff --git a/samples/quiet-hours/book.json b/samples/quiet-hours/book.json
+index ee643ca..1b1cb2c 100644
+--- a/samples/quiet-hours/book.json
++++ b/samples/quiet-hours/book.json
+@@ -1,5 +1,6 @@
+ {
+   "title": "Quiet Hours",
+   "author": "Bridie Kell",
+-  "language": "en"
++  "language": "en",
++  "cover": "quiet-hours.png"
+ }

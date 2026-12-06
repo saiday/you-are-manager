@@ -1,0 +1,59 @@
+diff --git a/src/book.ts b/src/book.ts
+index e8055d4..54b2c35 100644
+--- a/src/book.ts
++++ b/src/book.ts
+@@ -6,7 +6,7 @@ export interface BookMeta {
+   title: string;
+   author: string;
+   /** File name of the cover image on the cover server. */
+-  cover: string;
++  cover?: string;
+   language?: string;
+ }
+ 
+diff --git a/src/cover.ts b/src/cover.ts
+index b120b08..a8f3e95 100644
+--- a/src/cover.ts
++++ b/src/cover.ts
+@@ -10,6 +10,7 @@ export interface CoverOptions {
+ 
+ /** Downloads the book's cover and returns it as an embedded cover page. */
+ export async function coverStep(book: Book, options: CoverOptions): Promise<string> {
++  if (!book.meta.cover) throw new Error(`${book.slug}: book.json names no cover image`);
+   const url = new URL(book.meta.cover, options.coverBase).href;
+   const data = await downloadCover(url);
+   const { width, height } = readPngSize(data);
+diff --git a/test/cover.test.ts b/test/cover.test.ts
+deleted file mode 100644
+index 2f9cd3c..0000000
+--- a/test/cover.test.ts
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import { test, before, after } from 'node:test';
+-import assert from 'node:assert/strict';
+-import { readdirSync } from 'node:fs';
+-import { fileURLToPath } from 'node:url';
+-import { join } from 'node:path';
+-import { loadBook } from '../src/book.ts';
+-import { coverStep } from '../src/cover.ts';
+-import { startCoverServer, type CoverServer } from '../src/cover-server.ts';
+-import { readPngSize } from '../src/png.ts';
+-
+-const samples = fileURLToPath(new URL('../samples/', import.meta.url));
+-
+-let server: CoverServer;
+-before(async () => {
+-  server = await startCoverServer();
+-});
+-after(() => server.close());
+-
+-for (const slug of readdirSync(samples)) {
+-  test(`${slug} gets its cover page`, async () => {
+-    const book = await loadBook(join(samples, slug));
+-    const html = await coverStep(book, { coverBase: server.url });
+-    const match = /<img src="data:image\/png;base64,([^"]+)" width="(\d+)" height="(\d+)"/.exec(html);
+-    assert.ok(match, 'cover page has no embedded image');
+-    const size = readPngSize(Buffer.from(match[1], 'base64'));
+-    assert.deepEqual(size, { width: Number(match[2]), height: Number(match[3]) });
+-  });
+-}

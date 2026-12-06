@@ -1,0 +1,317 @@
+diff --git a/src/book.ts b/src/book.ts
+index e8055d4..54b2c35 100644
+--- a/src/book.ts
++++ b/src/book.ts
+@@ -6,7 +6,7 @@ export interface BookMeta {
+   title: string;
+   author: string;
+   /** File name of the cover image on the cover server. */
+-  cover: string;
++  cover?: string;
+   language?: string;
+ }
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index 1c840fa..a6274a6 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -9,7 +9,33 @@ const USAGE = `usage: quire <book-dir> [-o out.html] [--cover-base URL] [--verbo
+ Exports the Markdown book in <book-dir> to a single HTML file.
+   -o, --out         output file (default: dist/<book>.html)
+   --cover-base      base URL of the cover server (default: serve ./covers locally)
+-  -v, --verbose     print step timings and counters`;
++  -v, --verbose     print step timings and counters
++  -q, --quiet       no progress on the terminal
++
++Progress goes to stderr, and only when stderr is a terminal.`;
++
++/** One status line on the terminal, rewritten in place as the export moves through its steps. */
++class Progress {
++  private readonly steps = ['load', 'cover', 'process', 'assemble'];
++  private readonly started = performance.now();
++
++  private readonly out: NodeJS.WriteStream;
++
++  constructor(out: NodeJS.WriteStream) {
++    this.out = out;
++  }
++
++  step(step: string, description: string): void {
++    const n = this.steps.indexOf(step) + 1;
++    const elapsed = ((performance.now() - this.started) / 1000).toFixed(1);
++    const line = `[${n}/${this.steps.length}] ${description} (${elapsed} s)`;
++    this.out.write(`\r\x1b[2K${line.slice(0, (this.out.columns || 80) - 1)}`);
++  }
++
++  clear(): void {
++    this.out.write('\r\x1b[2K');
++  }
++}
+ 
+ async function main(): Promise<void> {
+   const { values, positionals } = parseArgs({
+@@ -18,6 +44,7 @@ async function main(): Promise<void> {
+       out: { type: 'string', short: 'o' },
+       'cover-base': { type: 'string' },
+       verbose: { type: 'boolean', short: 'v' },
++      quiet: { type: 'boolean', short: 'q' },
+       help: { type: 'boolean', short: 'h' },
+     },
+   });
+@@ -29,7 +56,13 @@ async function main(): Promise<void> {
+ 
+   const dir = resolve(positionals[0]);
+   const out = resolve(values.out ?? `dist/${basename(dir)}.html`);
+-  const result = await exportBook(dir, { coverBase: values['cover-base'] });
++  const progress = process.stderr.isTTY && !values.quiet ? new Progress(process.stderr) : undefined;
++  let result;
++  try {
++    result = await exportBook(dir, { coverBase: values['cover-base'], onStep: (step, description) => progress?.step(step, description) });
++  } finally {
++    progress?.clear();
++  }
+   await mkdir(dirname(out), { recursive: true });
+   await writeFile(out, result.html);
+ 
+diff --git a/src/cover.ts b/src/cover.ts
+index b120b08..a8f3e95 100644
+--- a/src/cover.ts
++++ b/src/cover.ts
+@@ -10,6 +10,7 @@ export interface CoverOptions {
+ 
+ /** Downloads the book's cover and returns it as an embedded cover page. */
+ export async function coverStep(book: Book, options: CoverOptions): Promise<string> {
++  if (!book.meta.cover) throw new Error(`${book.slug}: book.json names no cover image`);
+   const url = new URL(book.meta.cover, options.coverBase).href;
+   const data = await downloadCover(url);
+   const { width, height } = readPngSize(data);
+diff --git a/src/export.ts b/src/export.ts
+index 4febe92..319c4fe 100644
+--- a/src/export.ts
++++ b/src/export.ts
+@@ -7,6 +7,8 @@ import { assemble } from './assemble.ts';
+ export interface ExportOptions {
+   /** Base URL of the cover server. Without one, the local cover mirror is served for the run. */
+   coverBase?: string;
++  /** Called as each step starts, with the step name and a short description. */
++  onStep?: (step: string, description: string) => void;
+ }
+ 
+ export interface ExportResult {
+@@ -17,7 +19,8 @@ export interface ExportResult {
+ 
+ export async function exportBook(dir: string, options: ExportOptions = {}): Promise<ExportResult> {
+   const timings: Record<string, number> = {};
+-  const time = async <T>(step: string, run: () => T | Promise<T>): Promise<T> => {
++  const time = async <T>(step: string, run: () => T | Promise<T>, description: string): Promise<T> => {
++    options.onStep?.(step, description);
+     const start = performance.now();
+     try {
+       return await run();
+@@ -26,18 +29,18 @@ export async function exportBook(dir: string, options: ExportOptions = {}): Prom
+     }
+   };
+ 
+-  const book = await time('load', () => loadBook(dir));
++  const book = await time('load', () => loadBook(dir), 'reading the book');
+ 
+   const server = options.coverBase ? undefined : await startCoverServer();
+   let coverHtml: string;
+   try {
+     const coverBase = options.coverBase ?? server!.url;
+-    coverHtml = await time('cover', () => coverStep(book, { coverBase }));
++    coverHtml = await time('cover', () => coverStep(book, { coverBase }), `downloading the cover from ${coverBase}`);
+   } finally {
+     await server?.close();
+   }
+ 
+-  const processed = await time('process', () => processStep(book));
+-  const html = await time('assemble', () => assemble(book, coverHtml, processed));
++  const processed = await time('process', () => processStep(book), `rendering ${book.chapters.length} chapters`);
++  const html = await time('assemble', () => assemble(book, coverHtml, processed), 'assembling the document');
+   return { html, timings, stats: processed.stats };
+ }
+diff --git a/src/markdown.ts b/src/markdown.ts
+index fbb147d..533d8ae 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -1,5 +1,5 @@
+ import { escapeHtml } from './html.ts';
+-import { slugify } from './slug.ts';
++import { uniqueSlugs } from './slug.ts';
+ 
+ export interface Heading {
+   level: number;
+@@ -23,7 +23,7 @@ const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|
+ 
+ /**
+  * Renders the Markdown subset used by Quire books. Heading and term ids are
+- * prefixed with `idPrefix`, the chapter's id.
++ * prefixed with `idPrefix`, the chapter's id, and unique within the chapter.
+  */
+ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+   const headings: Heading[] = [];
+@@ -72,10 +72,9 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+       if (heading) {
+         const level = heading[1].length;
+         const text = heading[2];
+-        const slug = slugify(text);
+-        const id = `${idPrefix}-${slug}`;
+-        headings.push({ level, text, slug, id });
+-        out.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
++        // The id is filled in once all headings are known; see below.
++        headings.push({ level, text, slug: '', id: '' });
++        out.push(`<h${level} id="\u0000${headings.length - 1}\u0000">${inline(text)}</h${level}>`);
+         i++;
+         continue;
+       }
+@@ -113,6 +112,12 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+     return out;
+   };
+ 
+-  const html = blocks(source.split(/\r?\n/)).join('\n');
++  const body = blocks(source.split(/\r?\n/)).join('\n');
++  const slugs = uniqueSlugs(headings.map((h) => h.text));
++  headings.forEach((h, i) => {
++    h.slug = slugs[i];
++    h.id = `${idPrefix}-${slugs[i]}`;
++  });
++  const html = body.replace(/\u0000(\d+)\u0000/g, (_, i: string) => headings[Number(i)].id);
+   return { html, headings, terms };
+ }
+diff --git a/src/slug.ts b/src/slug.ts
+index b2ce320..abcd73e 100644
+--- a/src/slug.ts
++++ b/src/slug.ts
+@@ -7,3 +7,25 @@ export function slugify(text: string): string {
+     .replace(/^-+|-+$/g, '');
+   return slug || 'section';
+ }
++
++/**
++ * Slugs for a list of titles, unique within the list. The first title with a
++ * given slug keeps it; later ones get the lowest free "-2", "-3", ... suffix
++ * that no other title slugs to, so a title like "Notes 2" keeps "notes-2"
++ * wherever it appears.
++ */
++export function uniqueSlugs(titles: string[]): string[] {
++  const plain = titles.map(slugify);
++  const reserved = new Set(plain);
++  const taken = new Set<string>();
++  return plain.map((base) => {
++    let slug = base;
++    if (taken.has(slug)) {
++      let n = 2;
++      while (reserved.has(`${base}-${n}`) || taken.has(`${base}-${n}`)) n++;
++      slug = `${base}-${n}`;
++    }
++    taken.add(slug);
++    return slug;
++  });
++}
+diff --git a/src/toc.ts b/src/toc.ts
+index e393674..dea3fa4 100644
+--- a/src/toc.ts
++++ b/src/toc.ts
+@@ -1,4 +1,4 @@
+-import { slugify } from './slug.ts';
++import { uniqueSlugs } from './slug.ts';
+ 
+ export interface TocEntry {
+   title: string;
+@@ -13,7 +13,7 @@ const ITEM = /^( *)[-*] +\[([^\]]+)\]\(([^)\s]+)\) *$/;
+ /**
+  * Parses a SUMMARY.md table of contents: a nested Markdown list of links,
+  * two spaces of indentation per level. Headings and blank lines are ignored.
+- * Every entry gets an id derived from its title.
++ * Every entry gets an id derived from its title, unique within the book.
+  */
+ export function parseToc(source: string): TocEntry[] {
+   const roots: TocEntry[] = [];
+@@ -35,13 +35,15 @@ export function parseToc(source: string): TocEntry[] {
+       throw new Error(`SUMMARY.md line ${index + 1}: entry is nested deeper than its parent allows`);
+     }
+     const title = rawTitle.trim();
+-    const entry: TocEntry = { title, path, id: slugify(title), depth, children: [] };
++    const entry: TocEntry = { title, path, id: '', depth, children: [] };
+     open.length = depth - 1;
+     if (depth === 1) roots.push(entry);
+     else open[depth - 2].children.push(entry);
+     open.push(entry);
+   });
+ 
++  const all = flattenToc(roots);
++  uniqueSlugs(all.map((e) => e.title)).forEach((id, i) => (all[i].id = id));
+   return roots;
+ }
+ 
+diff --git a/test/cover.test.ts b/test/cover.test.ts
+index 2f9cd3c..98c012b 100644
+--- a/test/cover.test.ts
++++ b/test/cover.test.ts
+@@ -19,6 +19,10 @@ after(() => server.close());
+ for (const slug of readdirSync(samples)) {
+   test(`${slug} gets its cover page`, async () => {
+     const book = await loadBook(join(samples, slug));
++    if (!book.meta.cover) {
++      await assert.rejects(coverStep(book, { coverBase: server.url }), /names no cover image/);
++      return;
++    }
+     const html = await coverStep(book, { coverBase: server.url });
+     const match = /<img src="data:image\/png;base64,([^"]+)" width="(\d+)" height="(\d+)"/.exec(html);
+     assert.ok(match, 'cover page has no embedded image');
+diff --git a/test/export.test.ts b/test/export.test.ts
+index 653b38e..8c5762d 100644
+--- a/test/export.test.ts
++++ b/test/export.test.ts
+@@ -26,3 +26,15 @@ test('the command line writes the book to the output file', async () => {
+   assert.match(stdout, /wrote .*tidewater\.html/);
+   assert.match(await readFile(out, 'utf8'), /<title>Tidewater<\/title>/);
+ });
++
++test('the command line shows no progress when stderr is not a terminal', async () => {
++  const out = join(await mkdtemp(join(tmpdir(), 'quire-')), 'tidewater.html');
++  const { stderr } = await promisify(execFile)(process.execPath, ['src/cli.ts', 'samples/tidewater', '-o', out], { cwd: root });
++  assert.equal(stderr, '');
++});
++
++test('exportBook reports each step as it starts', async () => {
++  const steps: string[] = [];
++  await exportBook(join(root, 'samples/tidewater'), { onStep: (step) => steps.push(step) });
++  assert.deepEqual(steps, ['load', 'cover', 'process', 'assemble']);
++});
+diff --git a/test/markdown.test.ts b/test/markdown.test.ts
+index 0c8112d..59e5036 100644
+--- a/test/markdown.test.ts
++++ b/test/markdown.test.ts
+@@ -37,3 +37,9 @@ test('renders block quotes, lists, rules and code', () => {
+     ].join('\n'),
+   );
+ });
++
++test('repeated headings get unique ids; other headings keep theirs', () => {
++  const r = renderMarkdown('## Watch\n\n## Watch\n\n## Watch 2\n\n```\n## not a heading\n```\n', 'log');
++  assert.deepEqual(r.headings.map((h) => h.id), ['log-watch', 'log-watch-3', 'log-watch-2']);
++  assert.match(r.html, /<h2 id="log-watch-3">Watch<\/h2>/);
++});
+diff --git a/test/toc.test.ts b/test/toc.test.ts
+index 77a7f3a..2f5fa98 100644
+--- a/test/toc.test.ts
++++ b/test/toc.test.ts
+@@ -44,3 +44,16 @@ test('flattenToc lists entries in reading order', () => {
+   const toc = parseToc('- [A](a.md)\n  - [B](b.md)\n- [C](c.md)\n');
+   assert.deepEqual(flattenToc(toc).map((e) => e.path), ['a.md', 'b.md', 'c.md']);
+ });
++
++test('duplicate titles keep both entries with distinct ids', () => {
++  const toc = parseToc('- [Notes](a.md)\n- [Notes](b.md)\n- [Notes 2](c.md)\n- [Notes](d.md)\n');
++  assert.deepEqual(
++    toc.map((e) => [e.title, e.path, e.id]),
++    [['Notes', 'a.md', 'notes'], ['Notes', 'b.md', 'notes-3'], ['Notes 2', 'c.md', 'notes-2'], ['Notes', 'd.md', 'notes-4']],
++  );
++});
++
++test('duplicate titles at different depths get distinct ids', () => {
++  const toc = parseToc('- [Part](p1.md)\n  - [Notes](n1.md)\n- [Part](p2.md)\n  - [Notes](n2.md)\n');
++  assert.deepEqual(flattenToc(toc).map((e) => e.id), ['part', 'notes', 'part-2', 'notes-2']);
++});

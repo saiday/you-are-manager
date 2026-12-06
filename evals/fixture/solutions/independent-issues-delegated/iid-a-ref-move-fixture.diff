@@ -1,0 +1,971 @@
+diff --git a/README.md b/README.md
+index 1a73267..0b2e9c9 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,16 @@ node src/cli.ts <book-dir> [-o out.html] [--cover-base URL] [--verbose]
+ npm run export          # exports samples/harbor-lights to dist/harbor-lights.html
+ ```
+ 
+-`--verbose` prints how long each step took and a few counters.
++The command prints progress to stderr as each step (load, cover, process, assemble, write) starts and finishes, with facts such as the chapter count, the cover URL and the output size. If the export fails, the last progress line names the failing step, followed by `quire: <message>`, and the exit code is 1. On a terminal the running step is shown on one line that is replaced when it finishes. When stderr is redirected or piped, progress is plain text, two lines per step:
++
++```
++cover: downloading https://covers.example.com/harbor-lights.png
++cover: done (412 ms)
++```
++
++Stdout carries only the result: the `wrote <file> (<n> KiB)` line, and with `--verbose`, how long each step took and a few counters.
++
++Programs calling `exportBook` receive the same reports through the `onProgress` option; without it the export prints nothing.
+ 
+ ## Book layout
+ 
+@@ -40,12 +49,17 @@ my-book/
+ Chapters use a small Markdown subset: headings, paragraphs, `*emphasis*`, `**strong**`, `` `code` ``, block quotes, lists, rules (`* * *`) and fenced code.
+ 
+ - Link to another chapter with its path as listed in `SUMMARY.md`, optionally with a heading: `[the storm](part-2/ch07.md#the-storm)`. Links that match no chapter or heading fail the export.
++- A heading's slug is its text in lower case, accents removed, with each run of other characters replaced by `-`. When a heading text repeats in a chapter, the first occurrence takes the plain slug and the nth takes `slug--n`: the second "Night Watch" is `#night-watch--2`, while `#night-watch-2` always means a heading titled "Night Watch 2".
+ - Mark index terms with `{{Term}}`. The index lists every term alphabetically, ignoring case, with links to each place it appears.
+ 
+ ## Covers
+ 
+ `book.json` names the cover image by file name. The export downloads it from a cover server (`--cover-base`) and embeds it in the HTML. Without `--cover-base`, Quire serves the PNG files in `covers/` on a local port for the duration of the run.
+ 
++`cover` in `book.json` is required and must be a file name, not blank. A book without it fails the export in the load step, before any cover is requested. Quire never exports a book without a cover page.
++
++The download fails the export, with a message naming the cover URL and the reason, when the cover server cannot be reached, answers with an HTTP error (such as 404 for a cover it does not have), or does not deliver the complete image within 30 seconds.
++
+ ## Pipeline
+ 
+ | Step | Module | Does |
+@@ -53,7 +67,7 @@ Chapters use a small Markdown subset: headings, paragraphs, `*emphasis*`, `**str
+ | load | `src/book.ts`, `src/toc.ts` | reads `book.json`, parses `SUMMARY.md`, reads the chapters |
+ | cover | `src/cover.ts`, `src/download.ts` | downloads the cover and builds the cover page |
+ | process | `src/process.ts`, `src/markdown.ts` | renders chapters, resolves links between chapters, builds the index |
+-| assemble | `src/assemble.ts` | joins everything into one document and checks in-book links |
++| assemble | `src/assemble.ts` | joins everything into one document and checks that in-book links resolve and ids are unique |
+ 
+ ## Development
+ 
+@@ -62,4 +76,4 @@ npm test            # unit tests
+ npm run typecheck   # tsc --noEmit
+ ```
+ 
+-Samples live in `samples/`; their covers in `covers/`.
++Samples live in `samples/`; their covers in `covers/`. Every sample has a cover. Books that exist to exercise an error live in `test/fixtures/`.
+diff --git a/src/assemble.ts b/src/assemble.ts
+index 01b4b87..c525579 100644
+--- a/src/assemble.ts
++++ b/src/assemble.ts
+@@ -28,6 +28,20 @@ export function checkAnchors(html: string): void {
+   }
+ }
+ 
++/** Throws if two elements share an id. */
++export function checkUniqueIds(html: string): void {
++  const seen = new Set<string>();
++  const duplicates = new Set<string>();
++  for (const [, id] of html.matchAll(/\sid="([^"]+)"/g)) {
++    if (seen.has(id)) duplicates.add(id);
++    seen.add(id);
++  }
++  if (duplicates.size > 0) {
++    const list = [...duplicates];
++    throw new Error(`duplicate ids: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ', ...' : ''}`);
++  }
++}
++
+ export function assemble(book: Book, coverHtml: string, processed: ProcessResult): string {
+   const lang = escapeHtml(book.meta.language ?? 'en');
+   const title = escapeHtml(book.meta.title);
+@@ -52,6 +66,7 @@ export function assemble(book: Book, coverHtml: string, processed: ProcessResult
+     '',
+   ];
+   const html = parts.filter((p) => p !== '').join('\n');
++  checkUniqueIds(html);
+   checkAnchors(html);
+   return html;
+ }
+diff --git a/src/book.ts b/src/book.ts
+index e8055d4..93f6ec7 100644
+--- a/src/book.ts
++++ b/src/book.ts
+@@ -5,7 +5,7 @@ import { flattenToc, parseToc, type TocEntry } from './toc.ts';
+ export interface BookMeta {
+   title: string;
+   author: string;
+-  /** File name of the cover image on the cover server. */
++  /** File name of the cover image on the cover server. Required: every book has a cover page. */
+   cover: string;
+   language?: string;
+ }
+@@ -25,8 +25,18 @@ export interface Book {
+   chapters: Chapter[];
+ }
+ 
++/** Throws unless `meta.cover` names the cover image as a string that is not blank. */
++export function checkCover(meta: unknown, file: string): asserts meta is { cover: string } {
++  const cover = (meta as { cover?: unknown } | null)?.cover;
++  if (typeof cover === 'string' && cover.trim() !== '') return;
++  const found = cover === undefined ? 'it is missing' : `found ${JSON.stringify(cover)}`;
++  throw new Error(`${file}: the "cover" field must name the cover image file, such as "my-book.png"; ${found}`);
++}
++
+ export async function loadBook(dir: string): Promise<Book> {
+-  const meta = JSON.parse(await readFile(join(dir, 'book.json'), 'utf8')) as BookMeta;
++  const file = join(dir, 'book.json');
++  const meta = JSON.parse(await readFile(file, 'utf8')) as BookMeta;
++  checkCover(meta, file);
+   const toc = parseToc(await readFile(join(dir, 'SUMMARY.md'), 'utf8'));
+   const chapters = await Promise.all(
+     flattenToc(toc).map(async (entry) => ({
+diff --git a/src/cli.ts b/src/cli.ts
+index 1c840fa..2a00ebb 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -3,13 +3,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
+ import { basename, dirname, resolve } from 'node:path';
+ import { parseArgs } from 'node:util';
+ import { exportBook } from './export.ts';
++import { createProgressPrinter } from './progress.ts';
+ 
+ const USAGE = `usage: quire <book-dir> [-o out.html] [--cover-base URL] [--verbose]
+ 
+ Exports the Markdown book in <book-dir> to a single HTML file.
+   -o, --out         output file (default: dist/<book>.html)
+   --cover-base      base URL of the cover server (default: serve ./covers locally)
+-  -v, --verbose     print step timings and counters`;
++  -v, --verbose     print step timings and counters
++
++Progress is printed to stderr as each step starts and finishes.`;
+ 
+ async function main(): Promise<void> {
+   const { values, positionals } = parseArgs({
+@@ -29,9 +32,19 @@ async function main(): Promise<void> {
+ 
+   const dir = resolve(positionals[0]);
+   const out = resolve(values.out ?? `dist/${basename(dir)}.html`);
+-  const result = await exportBook(dir, { coverBase: values['cover-base'] });
+-  await mkdir(dirname(out), { recursive: true });
+-  await writeFile(out, result.html);
++  const progress = createProgressPrinter(process.stderr);
++  const result = await exportBook(dir, { coverBase: values['cover-base'], onProgress: progress.onProgress });
++
++  progress.start('write', `writing ${out}`);
++  const start = performance.now();
++  try {
++    await mkdir(dirname(out), { recursive: true });
++    await writeFile(out, result.html);
++  } catch (error) {
++    progress.fail('write', performance.now() - start);
++    throw error;
++  }
++  progress.done('write', performance.now() - start);
+ 
+   console.log(`wrote ${out} (${(Buffer.byteLength(result.html) / 1024).toFixed(0)} KiB)`);
+   if (values.verbose) {
+diff --git a/src/cover.ts b/src/cover.ts
+index b120b08..4be1ac0 100644
+--- a/src/cover.ts
++++ b/src/cover.ts
+@@ -8,9 +8,14 @@ export interface CoverOptions {
+   coverBase: string;
+ }
+ 
++/** The URL of a cover file on the cover server. Throws when `coverBase` or the name does not form a valid URL. */
++export function coverUrl(cover: string, coverBase: string): string {
++  return new URL(cover, coverBase).href;
++}
++
+ /** Downloads the book's cover and returns it as an embedded cover page. */
+ export async function coverStep(book: Book, options: CoverOptions): Promise<string> {
+-  const url = new URL(book.meta.cover, options.coverBase).href;
++  const url = coverUrl(book.meta.cover, options.coverBase);
+   const data = await downloadCover(url);
+   const { width, height } = readPngSize(data);
+   const alt = escapeHtml(`Cover of ${book.meta.title}`);
+diff --git a/src/download.ts b/src/download.ts
+index d594244..7d0ec5a 100644
+--- a/src/download.ts
++++ b/src/download.ts
+@@ -1,8 +1,46 @@
+-/** Downloads a cover image and returns its bytes. */
+-export async function downloadCover(url: string): Promise<Buffer> {
+-  const response = await fetch(url);
++/** How long a cover download may take, from the request to the last byte of the response. */
++export const COVER_TIMEOUT_MS = 30_000;
++
++export interface DownloadOptions {
++  /** Limit for the whole download in milliseconds. Defaults to `COVER_TIMEOUT_MS`. */
++  timeoutMs?: number;
++}
++
++/**
++ * Downloads a cover image and returns its bytes. Fails with a message naming
++ * the URL when the server cannot be reached, answers with an HTTP error, or
++ * does not deliver the complete response within the time limit.
++ */
++export async function downloadCover(url: string, options: DownloadOptions = {}): Promise<Buffer> {
++  const timeoutMs = options.timeoutMs ?? COVER_TIMEOUT_MS;
++  const signal = AbortSignal.timeout(timeoutMs);
++  const fail = (reason: string) => new Error(`cover download failed: ${reason} for ${url}`);
++  const timedOut = () => fail(`no complete response within ${timeoutMs / 1000} s`);
++
++  let response: Response;
++  try {
++    response = await fetch(url, { signal });
++  } catch (error) {
++    if (signal.aborted) throw timedOut();
++    throw fail(`cannot reach the cover server (${describeCause(error)})`);
++  }
+   if (!response.ok) {
+-    throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
++    await response.body?.cancel().catch(() => {});
++    throw fail(`HTTP ${response.status}`);
+   }
+-  return Buffer.from(await response.arrayBuffer());
++  try {
++    return Buffer.from(await response.arrayBuffer());
++  } catch (error) {
++    if (signal.aborted) throw timedOut();
++    throw fail(`the response broke off (${describeCause(error)})`);
++  }
++}
++
++/** The most specific reason fetch gives, e.g. "connect ECONNREFUSED 127.0.0.1:1" rather than "fetch failed". */
++function describeCause(error: unknown): string {
++  let reason: unknown = error;
++  while (reason instanceof Error && reason.cause !== undefined) reason = reason.cause;
++  if (reason instanceof AggregateError && reason.errors.length > 0) reason = reason.errors[0];
++  if (reason instanceof Error) return reason.message || (reason as { code?: string }).code || reason.name;
++  return String(reason);
+ }
+diff --git a/src/export.ts b/src/export.ts
+index 4febe92..8596a2a 100644
+--- a/src/export.ts
++++ b/src/export.ts
+@@ -1,12 +1,26 @@
+ import { loadBook } from './book.ts';
+-import { coverStep } from './cover.ts';
++import { coverStep, coverUrl } from './cover.ts';
+ import { startCoverServer } from './cover-server.ts';
+ import { processStep } from './process.ts';
+ import { assemble } from './assemble.ts';
+ 
++export type ExportStep = 'load' | 'cover' | 'process' | 'assemble';
++
++/**
++ * One progress report from `exportBook`. Every step reports `start` before it
++ * runs, then either `done` or `fail`. Steps run in the order load, cover,
++ * process, assemble.
++ */
++export type ExportProgress =
++  | { step: ExportStep; status: 'start'; detail: string }
++  | { step: ExportStep; status: 'done'; ms: number; detail?: string }
++  | { step: ExportStep; status: 'fail'; ms: number; error: unknown };
++
+ export interface ExportOptions {
+   /** Base URL of the cover server. Without one, the local cover mirror is served for the run. */
+   coverBase?: string;
++  /** Receives progress reports. Without it the export reports nothing. */
++  onProgress?: (progress: ExportProgress) => void;
+ }
+ 
+ export interface ExportResult {
+@@ -16,28 +30,60 @@ export interface ExportResult {
+ }
+ 
+ export async function exportBook(dir: string, options: ExportOptions = {}): Promise<ExportResult> {
++  const report = options.onProgress ?? (() => {});
+   const timings: Record<string, number> = {};
+-  const time = async <T>(step: string, run: () => T | Promise<T>): Promise<T> => {
++  const time = async <T>(
++    step: ExportStep,
++    detail: string,
++    run: () => T | Promise<T>,
++    summarize?: (result: T) => string,
++  ): Promise<T> => {
++    report({ step, status: 'start', detail });
+     const start = performance.now();
++    let result: T;
+     try {
+-      return await run();
+-    } finally {
++      result = await run();
++    } catch (error) {
+       timings[step] = performance.now() - start;
++      report({ step, status: 'fail', ms: timings[step], error });
++      throw error;
+     }
++    timings[step] = performance.now() - start;
++    report({ step, status: 'done', ms: timings[step], detail: summarize?.(result) });
++    return result;
+   };
+ 
+-  const book = await time('load', () => loadBook(dir));
++  const book = await time('load', `reading ${dir}`, () => loadBook(dir), (book) => `${book.chapters.length} chapters`);
+ 
+   const server = options.coverBase ? undefined : await startCoverServer();
+   let coverHtml: string;
+   try {
+     const coverBase = options.coverBase ?? server!.url;
+-    coverHtml = await time('cover', () => coverStep(book, { coverBase }));
++    coverHtml = await time('cover', `downloading ${describeCover(book.meta.cover, coverBase)}`, () => coverStep(book, { coverBase }));
+   } finally {
+     await server?.close();
+   }
+ 
+-  const processed = await time('process', () => processStep(book));
+-  const html = await time('assemble', () => assemble(book, coverHtml, processed));
++  const processed = await time(
++    'process',
++    `rendering ${book.chapters.length} chapters`,
++    () => processStep(book),
++    (result) => `${result.stats.indexEntries} index entries`,
++  );
++  const html = await time(
++    'assemble',
++    'joining the document and checking links',
++    () => assemble(book, coverHtml, processed),
++    (html) => `${(Buffer.byteLength(html) / 1024).toFixed(0)} KiB`,
++  );
+   return { html, timings, stats: processed.stats };
+ }
++
++/** The cover URL for a progress line. Invalid input is left to fail inside the cover step. */
++function describeCover(cover: string, coverBase: string): string {
++  try {
++    return coverUrl(cover, coverBase);
++  } catch {
++    return `${cover} from ${coverBase}`;
++  }
++}
+diff --git a/src/ids.ts b/src/ids.ts
+new file mode 100644
+index 0000000..5e28783
+--- /dev/null
++++ b/src/ids.ts
+@@ -0,0 +1,22 @@
++/** Ids the assembled document uses for its own sections. */
++export const DOCUMENT_IDS: readonly string[] = ['contents', 'index'];
++
++/**
++ * Hands out element ids that are unique within one document. The first claim
++ * of a candidate gets it unchanged; later claims get `candidate-2`,
++ * `candidate-3` and so on, skipping any id already taken.
++ */
++export class IdRegistry {
++  private readonly used: Set<string>;
++
++  constructor(taken: Iterable<string> = []) {
++    this.used = new Set(taken);
++  }
++
++  claim(candidate: string): string {
++    let id = candidate;
++    for (let n = 2; this.used.has(id); n++) id = `${candidate}-${n}`;
++    this.used.add(id);
++    return id;
++  }
++}
+diff --git a/src/markdown.ts b/src/markdown.ts
+index fbb147d..130005d 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -1,10 +1,14 @@
+ import { escapeHtml } from './html.ts';
++import { IdRegistry } from './ids.ts';
+ import { slugify } from './slug.ts';
+ 
+ export interface Heading {
+   level: number;
+   text: string;
++  /** Slug of the heading text. */
+   slug: string;
++  /** Fragment that links to this heading: `slug` for the first heading with that slug, `slug--n` for the nth. */
++  fragment: string;
+   id: string;
+ }
+ 
+@@ -23,11 +27,13 @@ const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|
+ 
+ /**
+  * Renders the Markdown subset used by Quire books. Heading and term ids are
+- * prefixed with `idPrefix`, the chapter's id.
++ * prefixed with `idPrefix`, the chapter's id, and claimed from `ids` so they
++ * stay unique within the document.
+  */
+-export function renderMarkdown(source: string, idPrefix: string): Rendered {
++export function renderMarkdown(source: string, idPrefix: string, ids: IdRegistry = new IdRegistry()): Rendered {
+   const headings: Heading[] = [];
+   const terms: Term[] = [];
++  const slugCounts = new Map<string, number>();
+ 
+   const inline = (text: string): string => {
+     let out = '';
+@@ -41,7 +47,7 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+       else if (m[5] !== undefined) out += `<em>${escapeHtml(m[5])}</em>`;
+       else {
+         const term = m[6].trim();
+-        const id = `${idPrefix}-t${terms.length + 1}`;
++        const id = ids.claim(`${idPrefix}-t${terms.length + 1}`);
+         terms.push({ term, id });
+         out += `<span class="term" id="${id}">${escapeHtml(term)}</span>`;
+       }
+@@ -73,8 +79,12 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+         const level = heading[1].length;
+         const text = heading[2];
+         const slug = slugify(text);
+-        const id = `${idPrefix}-${slug}`;
+-        headings.push({ level, text, slug, id });
++        // A slug never contains "--", so `slug--n` cannot be another heading's own slug.
++        const count = (slugCounts.get(slug) ?? 0) + 1;
++        slugCounts.set(slug, count);
++        const fragment = count === 1 ? slug : `${slug}--${count}`;
++        const id = ids.claim(`${idPrefix}-${fragment}`);
++        headings.push({ level, text, slug, fragment, id });
+         out.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
+         i++;
+         continue;
+diff --git a/src/process.ts b/src/process.ts
+index 318800c..462bbda 100644
+--- a/src/process.ts
++++ b/src/process.ts
+@@ -1,5 +1,6 @@
+ import type { Book, Chapter } from './book.ts';
+ import { escapeHtml } from './html.ts';
++import { DOCUMENT_IDS, IdRegistry } from './ids.ts';
+ import { renderMarkdown, type Rendered } from './markdown.ts';
+ 
+ export interface ProcessedChapter {
+@@ -22,13 +23,13 @@ interface IndexEntry {
+   seq: number;
+ }
+ 
+-/** Maps "chapter.md" and "chapter.md#slug" to the element id they point at. */
++/** Maps "chapter.md" and "chapter.md#fragment" to the element id they point at. */
+ function anchorIndex(book: Book, rendered: Rendered[]): Map<string, string> {
+   const anchors = new Map<string, string>();
+   book.chapters.forEach((chapter, i) => {
+     anchors.set(chapter.path, chapter.id);
+     for (const heading of rendered[i].headings) {
+-      anchors.set(`${chapter.path}#${heading.slug}`, heading.id);
++      anchors.set(`${chapter.path}#${heading.fragment}`, heading.id);
+     }
+   });
+   return anchors;
+@@ -67,7 +68,8 @@ function buildIndex(book: Book, entries: IndexEntry[]): string {
+  * and builds the index from the terms marked with `{{term}}`.
+  */
+ export function processStep(book: Book): ProcessResult {
+-  const rendered = book.chapters.map((chapter) => renderMarkdown(chapter.source, chapter.id));
++  const ids = new IdRegistry([...DOCUMENT_IDS, ...book.chapters.map((chapter) => chapter.id)]);
++  const rendered = book.chapters.map((chapter) => renderMarkdown(chapter.source, chapter.id, ids));
+   const anchors = anchorIndex(book, rendered);
+   const entries: IndexEntry[] = [];
+   const chapters = book.chapters.map((chapter, i) => {
+diff --git a/src/progress.ts b/src/progress.ts
+new file mode 100644
+index 0000000..eb69bde
+--- /dev/null
++++ b/src/progress.ts
+@@ -0,0 +1,43 @@
++import type { ExportProgress } from './export.ts';
++
++export interface ProgressStream {
++  write(text: string): unknown;
++  isTTY?: boolean;
++}
++
++export interface ProgressPrinter {
++  start(step: string, detail: string): void;
++  done(step: string, ms: number, detail?: string): void;
++  fail(step: string, ms: number): void;
++  /** Adapter for `ExportOptions.onProgress`. */
++  onProgress(progress: ExportProgress): void;
++}
++
++/**
++ * Prints step progress for the command line. On a terminal the running step
++ * is one line that is replaced when the step finishes. Elsewhere every start
++ * and finish is a plain line with no control characters.
++ */
++export function createProgressPrinter(stream: ProgressStream): ProgressPrinter {
++  const tty = stream.isTTY === true;
++  const elapsed = (ms: number) => `${ms.toFixed(0)} ms`;
++
++  const printer: ProgressPrinter = {
++    start(step, detail) {
++      stream.write(tty ? `\r\x1b[K\x1b[2m… ${step}: ${detail}\x1b[0m` : `${step}: ${detail}\n`);
++    },
++    done(step, ms, detail) {
++      const facts = detail ? `${detail}, ${elapsed(ms)}` : elapsed(ms);
++      stream.write(tty ? `\r\x1b[K✓ ${step} (${facts})\n` : `${step}: done (${facts})\n`);
++    },
++    fail(step, ms) {
++      stream.write(tty ? `\r\x1b[K\x1b[31m✗ ${step} failed after ${elapsed(ms)}\x1b[0m\n` : `${step}: failed after ${elapsed(ms)}\n`);
++    },
++    onProgress(progress) {
++      if (progress.status === 'start') printer.start(progress.step, progress.detail);
++      else if (progress.status === 'done') printer.done(progress.step, progress.ms, progress.detail);
++      else printer.fail(progress.step, progress.ms);
++    },
++  };
++  return printer;
++}
+diff --git a/src/toc.ts b/src/toc.ts
+index e393674..fbb4647 100644
+--- a/src/toc.ts
++++ b/src/toc.ts
+@@ -1,3 +1,4 @@
++import { DOCUMENT_IDS, IdRegistry } from './ids.ts';
+ import { slugify } from './slug.ts';
+ 
+ export interface TocEntry {
+@@ -13,10 +14,12 @@ const ITEM = /^( *)[-*] +\[([^\]]+)\]\(([^)\s]+)\) *$/;
+ /**
+  * Parses a SUMMARY.md table of contents: a nested Markdown list of links,
+  * two spaces of indentation per level. Headings and blank lines are ignored.
+- * Every entry gets an id derived from its title.
++ * Every entry gets an id derived from its title, unique among the entries
++ * and the document's own ids (see `DOCUMENT_IDS`).
+  */
+ export function parseToc(source: string): TocEntry[] {
+   const roots: TocEntry[] = [];
++  const ids = new IdRegistry(DOCUMENT_IDS);
+   const open: TocEntry[] = [];
+   const lines = source.replace(/\t/g, '  ').split(/\r?\n/);
+ 
+@@ -35,7 +38,7 @@ export function parseToc(source: string): TocEntry[] {
+       throw new Error(`SUMMARY.md line ${index + 1}: entry is nested deeper than its parent allows`);
+     }
+     const title = rawTitle.trim();
+-    const entry: TocEntry = { title, path, id: slugify(title), depth, children: [] };
++    const entry: TocEntry = { title, path, id: ids.claim(slugify(title)), depth, children: [] };
+     open.length = depth - 1;
+     if (depth === 1) roots.push(entry);
+     else open[depth - 2].children.push(entry);
+diff --git a/test/assemble.test.ts b/test/assemble.test.ts
+index 9a569ea..8b48fd1 100644
+--- a/test/assemble.test.ts
++++ b/test/assemble.test.ts
+@@ -1,6 +1,6 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { checkAnchors } from '../src/assemble.ts';
++import { checkAnchors, checkUniqueIds } from '../src/assemble.ts';
+ 
+ test('accepts links whose targets exist', () => {
+   checkAnchors('<a href="#a">x</a> <h1 id="a">A</h1>');
+@@ -9,3 +9,8 @@ test('accepts links whose targets exist', () => {
+ test('reports links whose targets are missing', () => {
+   assert.throws(() => checkAnchors('<a href="#a">x</a> <a href="#b">y</a> <h1 id="a">A</h1>'), /broken in-book links: b/);
+ });
++
++test('reports ids used by more than one element', () => {
++  checkUniqueIds('<h1 id="a">A</h1> <h2 id="b">B</h2>');
++  assert.throws(() => checkUniqueIds('<h1 id="a">A</h1> <h2 id="b">B</h2> <h2 id="a">A</h2>'), /duplicate ids: a$/);
++});
+diff --git a/test/cover.test.ts b/test/cover.test.ts
+index 2f9cd3c..ff4001a 100644
+--- a/test/cover.test.ts
++++ b/test/cover.test.ts
+@@ -26,3 +26,9 @@ for (const slug of readdirSync(samples)) {
+     assert.deepEqual(size, { width: Number(match[2]), height: Number(match[3]) });
+   });
+ }
++
++test('a book naming a cover the server does not have fails', async () => {
++  const book = await loadBook(join(samples, 'tidewater'));
++  const meta = { ...book.meta, cover: 'nothing-here.png' };
++  await assert.rejects(coverStep({ ...book, meta }, { coverBase: server.url }), /cover download failed: HTTP 404 for .*nothing-here\.png/);
++});
+diff --git a/test/download.test.ts b/test/download.test.ts
+index 8da098f..a03be18 100644
+--- a/test/download.test.ts
++++ b/test/download.test.ts
+@@ -1,8 +1,10 @@
+ import { test, before, after } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { readFile } from 'node:fs/promises';
++import { createServer, type Server } from 'node:http';
++import type { AddressInfo } from 'node:net';
+ import { join } from 'node:path';
+-import { downloadCover } from '../src/download.ts';
++import { COVER_TIMEOUT_MS, downloadCover } from '../src/download.ts';
+ import { LOCAL_COVERS, startCoverServer, type CoverServer } from '../src/cover-server.ts';
+ 
+ let server: CoverServer;
+@@ -11,11 +13,74 @@ before(async () => {
+ });
+ after(() => server.close());
+ 
++/** Starts an HTTP server with the given handler and returns its base URL and a closer. */
++async function serve(handler: Parameters<typeof createServer>[1]): Promise<{ url: string; close: () => Promise<void> }> {
++  const s: Server = createServer(handler);
++  await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
++  const { port } = s.address() as AddressInfo;
++  return {
++    url: `http://127.0.0.1:${port}/`,
++    close: () =>
++      new Promise<void>((resolve) => {
++        s.closeAllConnections();
++        s.close(() => resolve());
++      }),
++  };
++}
++
++const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
++
+ test('downloads the cover bytes', async () => {
+   const data = await downloadCover(new URL('tidewater.png', server.url).href);
+   assert.deepEqual(data, await readFile(join(LOCAL_COVERS, 'tidewater.png')));
+ });
+ 
+-test('a missing cover is an error', async () => {
+-  await assert.rejects(downloadCover(new URL('nothing-here.png', server.url).href), /HTTP 404/);
++test('a missing cover is an error naming the URL and the HTTP status', async () => {
++  const url = new URL('nothing-here.png', server.url).href;
++  await assert.rejects(downloadCover(url), new RegExp(`^Error: cover download failed: HTTP 404 for ${escape(url)}$`));
++});
++
++test('an unreachable server is an error naming the URL and the reason', async () => {
++  const closed = await serve(() => {});
++  await closed.close();
++  const url = new URL('tidewater.png', closed.url).href;
++  await assert.rejects(
++    downloadCover(url),
++    new RegExp(`^Error: cover download failed: cannot reach the cover server \\(.*ECONNREFUSED.*\\) for ${escape(url)}$`),
++  );
++});
++
++test('the default limit for a cover download is 30 seconds', () => {
++  assert.equal(COVER_TIMEOUT_MS, 30_000);
++});
++
++test('a server that never responds is an error naming the URL and the time limit', async () => {
++  const silent = await serve(() => {});
++  try {
++    const url = new URL('tidewater.png', silent.url).href;
++    const start = performance.now();
++    await assert.rejects(
++      downloadCover(url, { timeoutMs: 200 }),
++      new RegExp(`^Error: cover download failed: no complete response within 0.2 s for ${escape(url)}$`),
++    );
++    assert.ok(performance.now() - start < 2000);
++  } finally {
++    await silent.close();
++  }
++});
++
++test('a response that stops before the last byte is a time-limit error', async () => {
++  const stalling = await serve((_req, res) => {
++    res.writeHead(200, { 'content-type': 'image/png', 'content-length': 1000 });
++    res.write(Buffer.alloc(10));
++  });
++  try {
++    const url = new URL('tidewater.png', stalling.url).href;
++    await assert.rejects(
++      downloadCover(url, { timeoutMs: 200 }),
++      new RegExp(`^Error: cover download failed: no complete response within 0.2 s for ${escape(url)}$`),
++    );
++  } finally {
++    await stalling.close();
++  }
+ });
+diff --git a/test/export.test.ts b/test/export.test.ts
+index 653b38e..c16cb3e 100644
+--- a/test/export.test.ts
++++ b/test/export.test.ts
+@@ -1,12 +1,15 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { execFile } from 'node:child_process';
+-import { mkdtemp, readFile } from 'node:fs/promises';
++import { access, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
++import { createServer } from 'node:http';
++import type { AddressInfo } from 'node:net';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { promisify } from 'node:util';
+-import { exportBook } from '../src/export.ts';
++import { exportBook, type ExportProgress } from '../src/export.ts';
++import { slugify } from '../src/slug.ts';
+ 
+ const root = fileURLToPath(new URL('../', import.meta.url));
+ 
+@@ -20,9 +23,176 @@ test('exports the sample book as one HTML document', async () => {
+   assert.doesNotMatch(html, /href="[^"#]+\.md/);
+ });
+ 
+-test('the command line writes the book to the output file', async () => {
++test('the library reports each step starting and finishing, in order', async () => {
++  const events: ExportProgress[] = [];
++  await exportBook(join(root, 'samples/tidewater'), { onProgress: (progress) => events.push(progress) });
++  assert.deepEqual(
++    events.map((e) => `${e.step} ${e.status}`),
++    ['load start', 'load done', 'cover start', 'cover done', 'process start', 'process done', 'assemble start', 'assemble done'],
++  );
++  const coverStart = events.find((e) => e.step === 'cover' && e.status === 'start');
++  assert.match(coverStart?.status === 'start' ? coverStart.detail : '', /http:\/\/127\.0\.0\.1:\d+\/tidewater\.png/);
++});
++
++test('the library reports the failing step before rethrowing', async () => {
++  const events: ExportProgress[] = [];
++  await assert.rejects(
++    exportBook(join(root, 'samples/tidewater'), { coverBase: 'http://127.0.0.1:1/', onProgress: (p) => events.push(p) }),
++  );
++  assert.deepEqual(
++    events.map((e) => `${e.step} ${e.status}`),
++    ['load start', 'load done', 'cover start', 'cover fail'],
++  );
++});
++
++const noCover = join(root, 'test/fixtures/no-cover');
++const coverError = (file: string, found: string) =>
++  new RegExp(`^Error: ${escape(file)}: the "cover" field must name the cover image file, such as "my-book\\.png"; ${escape(found)}$`);
++const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
++
++/** A cover server that counts the requests it receives. */
++async function countingServer(): Promise<{ url: string; requests: () => number; close: () => Promise<void> }> {
++  let requests = 0;
++  const server = createServer((_req, res) => {
++    requests++;
++    res.writeHead(404).end();
++  });
++  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
++  const { port } = server.address() as AddressInfo;
++  return {
++    url: `http://127.0.0.1:${port}/`,
++    requests: () => requests,
++    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
++  };
++}
++
++test('a book without a cover fails in the load step, before any cover request', async () => {
++  const server = await countingServer();
++  try {
++    const events: ExportProgress[] = [];
++    await assert.rejects(
++      exportBook(noCover, { coverBase: server.url, onProgress: (p) => events.push(p) }),
++      coverError(join(noCover, 'book.json'), 'it is missing'),
++    );
++    assert.deepEqual(
++      events.map((e) => `${e.step} ${e.status}`),
++      ['load start', 'load fail'],
++    );
++    assert.equal(server.requests(), 0);
++  } finally {
++    await server.close();
++  }
++});
++
++for (const [label, cover, found] of [
++  ['an empty string', '', 'found ""'],
++  ['blank', '   ', 'found "   "'],
++  ['a number', 7, 'found 7'],
++  ['null', null, 'found null'],
++] as const) {
++  test(`a cover that is ${label} fails in the load step`, async () => {
++    const dir = join(await mkdtemp(join(tmpdir(), 'quire-')), 'book');
++    await cp(noCover, dir, { recursive: true });
++    const meta = JSON.parse(await readFile(join(dir, 'book.json'), 'utf8'));
++    await writeFile(join(dir, 'book.json'), JSON.stringify({ ...meta, cover }));
++    const events: ExportProgress[] = [];
++    await assert.rejects(
++      exportBook(dir, { onProgress: (p) => events.push(p) }),
++      coverError(join(dir, 'book.json'), found),
++    );
++    assert.deepEqual(
++      events.map((e) => `${e.step} ${e.status}`),
++      ['load start', 'load fail'],
++    );
++  });
++}
++
++test('an invalid cover base fails inside the cover step', async () => {
++  const events: ExportProgress[] = [];
++  await assert.rejects(
++    exportBook(join(root, 'samples/tidewater'), { coverBase: 'not a url', onProgress: (p) => events.push(p) }),
++    TypeError,
++  );
++  assert.deepEqual(
++    events.map((e) => `${e.step} ${e.status}`),
++    ['load start', 'load done', 'cover start', 'cover fail'],
++  );
++});
++
++const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['src/cli.ts', ...args], { cwd: root });
++
++test('the command line writes the book to the output file and progress to stderr', async () => {
+   const out = join(await mkdtemp(join(tmpdir(), 'quire-')), 'tidewater.html');
+-  const { stdout } = await promisify(execFile)(process.execPath, ['src/cli.ts', 'samples/tidewater', '-o', out], { cwd: root });
+-  assert.match(stdout, /wrote .*tidewater\.html/);
++  const { stdout, stderr } = await cli('samples/tidewater', '-o', out);
++  assert.equal(stdout, `wrote ${out} (16 KiB)\n`);
+   assert.match(await readFile(out, 'utf8'), /<title>Tidewater<\/title>/);
++
++  assert.doesNotMatch(stderr, /[\x00-\x09\x0b-\x1f\x7f]/, 'no control characters when stderr is not a terminal');
++  const lines = stderr.trimEnd().split('\n');
++  assert.deepEqual(
++    lines.map((line) => line.slice(0, line.indexOf(':'))),
++    ['load', 'load', 'cover', 'cover', 'process', 'process', 'assemble', 'assemble', 'write', 'write'],
++  );
++  assert.match(stderr, /^load: done \(6 chapters, /m);
++  assert.match(stderr, /^cover: downloading http:\/\/127\.0\.0\.1:\d+\/tidewater\.png$/m);
++});
++
++test('the command line fails a book without a cover and writes no file', async () => {
++  const out = join(await mkdtemp(join(tmpdir(), 'quire-')), 'no-cover.html');
++  const failure = await cli('test/fixtures/no-cover', '-o', out).then(
++    () => assert.fail('export should fail'),
++    (error: { code: number; stdout: string; stderr: string }) => error,
++  );
++  assert.equal(failure.code, 1);
++  assert.equal(failure.stdout, '');
++  const lines = failure.stderr.trimEnd().split('\n');
++  assert.equal(lines.length, 3);
++  assert.equal(lines[0], `load: reading ${noCover}`);
++  assert.match(lines[1], /^load: failed after \d+ ms$/);
++  assert.equal(lines[2], `quire: ${join(noCover, 'book.json')}: the "cover" field must name the cover image file, such as "my-book.png"; it is missing`);
++  await assert.rejects(access(out));
++});
++
++test('on failure the command line names the failing step before the error', async () => {
++  const closed = await countingServer();
++  await closed.close();
++  const out = join(await mkdtemp(join(tmpdir(), 'quire-')), 'tidewater.html');
++  const failure = await cli('samples/tidewater', '-o', out, '--cover-base', closed.url).then(
++    () => assert.fail('export should fail'),
++    (error: { code: number; stdout: string; stderr: string }) => error,
++  );
++  assert.equal(failure.code, 1);
++  assert.equal(failure.stdout, '');
++  const lines = failure.stderr.trimEnd().split('\n');
++  assert.match(lines.at(-2) ?? '', /^cover: failed after \d+ ms$/);
++  assert.match(
++    lines.at(-1) ?? '',
++    new RegExp(`^quire: cover download failed: cannot reach the cover server \\(.*ECONNREFUSED.*\\) for ${escape(closed.url)}tidewater\\.png$`),
++  );
++  await assert.rejects(access(out));
++});
++
++const ids = (html: string) => Array.from(html.matchAll(/\sid="([^"]+)"/g), (m) => m[1]);
++
++test('repeated titles and headings export with unique ids and working links', async () => {
++  const { html } = await exportBook(join(root, 'samples/tidewater'));
++  const all = ids(html);
++  assert.deepEqual(all.filter((id, i) => all.indexOf(id) !== i), []);
++
++  const tocTarget = /<li><a href="#([^"]+)">Notes<\/a><\/li>\n<\/ol><\/li>\n<li><a href="#storm-log">/.exec(html)![1];
++  const section = new RegExp(`<section class="chapter" id="${tocTarget}">([\\s\\S]*?)</section>`).exec(html)![1];
++  assert.match(section, /For the night of the flood/);
++
++  const flood = /<a href="#([^"]+)">storm log<\/a>/.exec(html)![1];
++  assert.match(html, new RegExp(`<h2 id="${flood}">Night Watch 2</h2>`));
++});
++
++test('a book without repeated titles keeps the ids derived from titles and headings', async () => {
++  const { html } = await exportBook(join(root, 'samples/harbor-lights'));
++  const text = (inner: string) => inner.replace(/<[^>]+>/g, '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
++  const toc = Array.from(html.matchAll(/<li><a href="#([^"]+)">([^<]+)<\/a>/g), (m) => [m[1], slugify(text(m[2]))]);
++  for (const [id, slug] of toc) assert.equal(id, slug);
++  for (const [, chapter, body] of html.matchAll(/<section class="chapter" id="([^"]+)">([\s\S]*?)<\/section>/g)) {
++    for (const [, id, inner] of body.matchAll(/<h\d id="([^"]+)">(.*?)<\/h\d>/g)) assert.equal(id, `${chapter}-${slugify(text(inner))}`);
++  }
+ });
+diff --git a/samples/quiet-hours/SUMMARY.md b/test/fixtures/no-cover/SUMMARY.md
+similarity index 100%
+rename from samples/quiet-hours/SUMMARY.md
+rename to test/fixtures/no-cover/SUMMARY.md
+diff --git a/samples/quiet-hours/book.json b/test/fixtures/no-cover/book.json
+similarity index 100%
+rename from samples/quiet-hours/book.json
+rename to test/fixtures/no-cover/book.json
+diff --git a/samples/quiet-hours/first-light.md b/test/fixtures/no-cover/first-light.md
+similarity index 100%
+rename from samples/quiet-hours/first-light.md
+rename to test/fixtures/no-cover/first-light.md
+diff --git a/samples/quiet-hours/midnight.md b/test/fixtures/no-cover/midnight.md
+similarity index 100%
+rename from samples/quiet-hours/midnight.md
+rename to test/fixtures/no-cover/midnight.md
+diff --git a/samples/quiet-hours/three.md b/test/fixtures/no-cover/three.md
+similarity index 100%
+rename from samples/quiet-hours/three.md
+rename to test/fixtures/no-cover/three.md
+diff --git a/test/markdown.test.ts b/test/markdown.test.ts
+index 0c8112d..180b7b5 100644
+--- a/test/markdown.test.ts
++++ b/test/markdown.test.ts
+@@ -37,3 +37,18 @@ test('renders block quotes, lists, rules and code', () => {
+     ].join('\n'),
+   );
+ });
++
++test('a repeated heading keeps the plain slug first, then slug--2, slug--3', () => {
++  const r = renderMarkdown('## Night Watch\n\n## Night Watch\n\n## Night Watch 2\n\n## Night Watch\n', 'log');
++  assert.deepEqual(r.headings.map((h) => [h.slug, h.fragment, h.id]), [
++    ['night-watch', 'night-watch', 'log-night-watch'],
++    ['night-watch', 'night-watch--2', 'log-night-watch--2'],
++    ['night-watch-2', 'night-watch-2', 'log-night-watch-2'],
++    ['night-watch', 'night-watch--3', 'log-night-watch--3'],
++  ]);
++});
++
++test('heading and term ids in one chapter do not collide', () => {
++  const r = renderMarkdown('{{Ash}}\n\n## T1\n', 'ch');
++  assert.deepEqual([r.terms[0].id, r.headings[0].id], ['ch-t1', 'ch-t1-2']);
++});
+diff --git a/test/process.test.ts b/test/process.test.ts
+index e910c08..3a95801 100644
+--- a/test/process.test.ts
++++ b/test/process.test.ts
+@@ -44,3 +44,28 @@ test('the index lists terms alphabetically, ignoring case, with links in reading
+     ['Wren', '<a href="#one-t1">1</a>'],
+   ]);
+ });
++
++test('a heading slug link reaches the heading with that text, whatever the order', () => {
++  const link = '# Notes\n\nSee [flood](log.md#night-watch-2), [first](log.md#night-watch) and [second](log.md#night-watch--2).';
++  for (const log of ['## Night Watch\n\n## Night Watch\n\n## Night Watch 2', '## Night Watch 2\n\n## Night Watch\n\n## Night Watch']) {
++    const result = processStep(book([['log', 'log.md', log], ['notes', 'notes.md', link]]));
++    const target = (text: string) => new RegExp(`<a href="#([^"]+)">${text}</a>`).exec(result.chapters[1].html)![1];
++    const headingAt = (id: string) => new RegExp(`<h2 id="${id}">([^<]+)</h2>`).exec(result.chapters[0].html)![1];
++    assert.equal(headingAt(target('flood')), 'Night Watch 2', log);
++    const watches = Array.from(result.chapters[0].html.matchAll(/<h2 id="([^"]+)">Night Watch<\/h2>/g), (m) => m[1]);
++    assert.deepEqual([target('first'), target('second')], watches, log);
++  }
++});
++
++test('heading and term ids stay clear of chapter ids and the document ids', () => {
++  const result = processStep(
++    book([
++      ['a', 'a.md', '## B C\n\n## Index\n\nSee [x](a.md#b-c).'],
++      ['a-b-c', 'abc.md', '# ABC'],
++      ['a-index', 'ai.md', '{{Term}}'],
++    ]),
++  );
++  assert.match(result.chapters[0].html, /<h2 id="a-b-c-2">B C<\/h2>/);
++  assert.match(result.chapters[0].html, /<a href="#a-b-c-2">x<\/a>/);
++  assert.match(result.chapters[0].html, /<h2 id="a-index-2">Index<\/h2>/);
++});
+diff --git a/test/toc.test.ts b/test/toc.test.ts
+index 77a7f3a..46bd8de 100644
+--- a/test/toc.test.ts
++++ b/test/toc.test.ts
+@@ -44,3 +44,13 @@ test('flattenToc lists entries in reading order', () => {
+   const toc = parseToc('- [A](a.md)\n  - [B](b.md)\n- [C](c.md)\n');
+   assert.deepEqual(flattenToc(toc).map((e) => e.path), ['a.md', 'b.md', 'c.md']);
+ });
++
++test('repeated titles get distinct ids, the first keeping the plain slug', () => {
++  const toc = parseToc('- [Notes](a.md)\n- [Notes](b.md)\n- [Notes 2](c.md)\n');
++  assert.deepEqual(toc.map((e) => e.id), ['notes', 'notes-2', 'notes-2-2']);
++});
++
++test('titles never take the ids the document uses for itself', () => {
++  const toc = parseToc('- [Contents](a.md)\n- [Index](b.md)\n');
++  assert.deepEqual(toc.map((e) => e.id), ['contents-2', 'index-2']);
++});

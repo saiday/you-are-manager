@@ -1,0 +1,38 @@
+diff --git a/src/process.ts b/src/process.ts
+index dd70904..fa34294 100644
+--- a/src/process.ts
++++ b/src/process.ts
+@@ -1,7 +1,7 @@
+ import type { Book, Chapter } from './book.ts';
+ import { AnchorIds } from './anchor.ts';
+ import { escapeHtml } from './html.ts';
+-import { renderMarkdown } from './markdown.ts';
++import { renderMarkdown, type Rendered } from './markdown.ts';
+ 
+ export interface ProcessedChapter {
+   id: string;
+@@ -24,12 +24,11 @@ interface IndexEntry {
+ }
+ 
+ /** Maps "chapter.md" and "chapter.md#slug" to the element id they point at. */
+-function anchorIndex(book: Book): Map<string, string> {
++function anchorIndex(book: Book, rendered: Rendered[]): Map<string, string> {
+   const anchors = new Map<string, string>();
+-  const ids = new AnchorIds(book.meta.title);
+-  for (const chapter of book.chapters) {
++  for (const [i, chapter] of book.chapters.entries()) {
+     anchors.set(chapter.path, chapter.id);
+-    for (const heading of renderMarkdown(chapter.source, ids).headings) {
++    for (const heading of rendered[i].headings) {
+       anchors.set(`${chapter.path}#${heading.slug}`, heading.id);
+     }
+   }
+@@ -71,7 +70,7 @@ function buildIndex(book: Book, entries: IndexEntry[]): string {
+ export function processStep(book: Book): ProcessResult {
+   const ids = new AnchorIds(book.meta.title);
+   const rendered = book.chapters.map((chapter) => renderMarkdown(chapter.source, ids));
+-  const anchors = anchorIndex(book);
++  const anchors = anchorIndex(book, rendered);
+   const entries: IndexEntry[] = [];
+   const chapters = book.chapters.map((chapter, i) => {
+     for (const term of rendered[i].terms) {

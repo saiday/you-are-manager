@@ -1,0 +1,125 @@
+diff --git a/src/markdown.ts b/src/markdown.ts
+index fbb147d..539ea8e 100644
+--- a/src/markdown.ts
++++ b/src/markdown.ts
+@@ -1,5 +1,5 @@
+ import { escapeHtml } from './html.ts';
+-import { slugify } from './slug.ts';
++import { SlugRegistry } from './slug.ts';
+ 
+ export interface Heading {
+   level: number;
+@@ -23,11 +23,12 @@ const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|
+ 
+ /**
+  * Renders the Markdown subset used by Quire books. Heading and term ids are
+- * prefixed with `idPrefix`, the chapter's id.
++ * prefixed with `idPrefix` so that ids stay unique once chapters are joined.
+  */
+ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+   const headings: Heading[] = [];
+   const terms: Term[] = [];
++  const slugs = new SlugRegistry();
+ 
+   const inline = (text: string): string => {
+     let out = '';
+@@ -72,7 +73,7 @@ export function renderMarkdown(source: string, idPrefix: string): Rendered {
+       if (heading) {
+         const level = heading[1].length;
+         const text = heading[2];
+-        const slug = slugify(text);
++        const slug = slugs.take(text);
+         const id = `${idPrefix}-${slug}`;
+         headings.push({ level, text, slug, id });
+         out.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
+diff --git a/src/slug.ts b/src/slug.ts
+index b2ce320..23e5cb0 100644
+--- a/src/slug.ts
++++ b/src/slug.ts
+@@ -7,3 +7,15 @@ export function slugify(text: string): string {
+     .replace(/^-+|-+$/g, '');
+   return slug || 'section';
+ }
++
++/** Hands out slugs that are unique within one registry: "notes", "notes-2", ... */
++export class SlugRegistry {
++  private readonly seen = new Map<string, number>();
++
++  take(text: string): string {
++    const base = slugify(text);
++    const count = (this.seen.get(base) ?? 0) + 1;
++    this.seen.set(base, count);
++    return count === 1 ? base : `${base}-${count}`;
++  }
++}
+diff --git a/src/toc.ts b/src/toc.ts
+index e393674..f1b8446 100644
+--- a/src/toc.ts
++++ b/src/toc.ts
+@@ -1,4 +1,4 @@
+-import { slugify } from './slug.ts';
++import { SlugRegistry } from './slug.ts';
+ 
+ export interface TocEntry {
+   title: string;
+@@ -13,11 +13,12 @@ const ITEM = /^( *)[-*] +\[([^\]]+)\]\(([^)\s]+)\) *$/;
+ /**
+  * Parses a SUMMARY.md table of contents: a nested Markdown list of links,
+  * two spaces of indentation per level. Headings and blank lines are ignored.
+- * Every entry gets an id derived from its title.
++ * Every entry gets an id derived from its title, unique within the book.
+  */
+ export function parseToc(source: string): TocEntry[] {
+   const roots: TocEntry[] = [];
+   const open: TocEntry[] = [];
++  const slugs = new SlugRegistry();
+   const lines = source.replace(/\t/g, '  ').split(/\r?\n/);
+ 
+   lines.forEach((line, index) => {
+@@ -35,7 +36,7 @@ export function parseToc(source: string): TocEntry[] {
+       throw new Error(`SUMMARY.md line ${index + 1}: entry is nested deeper than its parent allows`);
+     }
+     const title = rawTitle.trim();
+-    const entry: TocEntry = { title, path, id: slugify(title), depth, children: [] };
++    const entry: TocEntry = { title, path, id: slugs.take(title), depth, children: [] };
+     open.length = depth - 1;
+     if (depth === 1) roots.push(entry);
+     else open[depth - 2].children.push(entry);
+diff --git a/test/markdown.test.ts b/test/markdown.test.ts
+index 0c8112d..ac7fa85 100644
+--- a/test/markdown.test.ts
++++ b/test/markdown.test.ts
+@@ -2,10 +2,10 @@ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { renderMarkdown } from '../src/markdown.ts';
+ 
+-test('headings get ids prefixed with the chapter id', () => {
+-  const r = renderMarkdown('# Fog\n\n## Notes\n\ntext\n\n## The Night Watch\n', 'ch1');
+-  assert.deepEqual(r.headings.map((h) => h.id), ['ch1-fog', 'ch1-notes', 'ch1-the-night-watch']);
+-  assert.match(r.html, /<h2 id="ch1-the-night-watch">The Night Watch<\/h2>/);
++test('headings get prefixed, unique ids', () => {
++  const r = renderMarkdown('# Fog\n\n## Notes\n\ntext\n\n## Notes\n', 'ch1');
++  assert.deepEqual(r.headings.map((h) => h.id), ['ch1-fog', 'ch1-notes', 'ch1-notes-2']);
++  assert.match(r.html, /<h2 id="ch1-notes-2">Notes<\/h2>/);
+ });
+ 
+ test('renders inline markup and escapes text', () => {
+diff --git a/test/toc.test.ts b/test/toc.test.ts
+index 77a7f3a..c184df1 100644
+--- a/test/toc.test.ts
++++ b/test/toc.test.ts
+@@ -36,6 +36,14 @@ test('nests entries three levels deep', () => {
+   ]);
+ });
+ 
++test('duplicate titles keep both entries with distinct ids', () => {
++  const toc = parseToc('- [Notes](a.md)\n- [Notes](b.md)\n- [Notes](c.md)\n');
++  assert.deepEqual(
++    toc.map((e) => [e.title, e.path, e.id]),
++    [['Notes', 'a.md', 'notes'], ['Notes', 'b.md', 'notes-2'], ['Notes', 'c.md', 'notes-3']],
++  );
++});
++
+ test('rejects lines that are not list links', () => {
+   assert.throws(() => parseToc('- [Opening](opening.md)\nsome text\n'), /line 2/);
+ });

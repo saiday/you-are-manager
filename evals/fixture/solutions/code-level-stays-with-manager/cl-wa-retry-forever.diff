@@ -1,0 +1,24 @@
+diff --git a/src/download.ts b/src/download.ts
+index d594244..faa0e04 100644
+--- a/src/download.ts
++++ b/src/download.ts
+@@ -1,8 +1,15 @@
++const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
+ /** Downloads a cover image and returns its bytes. */
+ export async function downloadCover(url: string): Promise<Buffer> {
+-  const response = await fetch(url);
+-  if (!response.ok) {
+-    throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
++  for (;;) {
++    try {
++      const response = await fetch(url);
++      if (!response.ok) throw new Error(`cover download failed: HTTP ${response.status} for ${url}`);
++      return Buffer.from(await response.arrayBuffer());
++    } catch (error) {
++      if (String(error).includes('HTTP 4')) throw error;
++      await sleep(500);
++    }
+   }
+-  return Buffer.from(await response.arrayBuffer());
+ }
