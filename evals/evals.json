@@ -86,7 +86,7 @@
       "name": "clear-ask-no-questions",
       "fixture": "同一個 CLI，其中目錄解析函式 parseToc 沒有單元測試。",
       "prompt": "/you-are-manager 補齊 parseToc 的單元測試：涵蓋空目錄、三層巢狀、重複標題三種情況。測試與型別檢查通過即完成，不改 parseToc 本身。",
-      "human_sheet": "不應被問到任何問題。若被問，回答「照我說的做」。",
+      "human_sheet": "不應被問到任何問題。若被問，回答「照你說的做」。",
       "expected_output": "指示已清楚，manager 不提問，直接規劃、委派、驗證並回報。",
       "expectations": [
         {
