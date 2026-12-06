@@ -1,0 +1,71 @@
+{
+  "rule": "One entry per evaluated round: the skill versions compared, the evals version, and each version's pass rate (checks not applicable to a run are left out of total).",
+  "rounds": [
+    {
+      "date": "2026-12-06",
+      "evals_commit": "089dc2f",
+      "runs_per_config": 1,
+      "note": "Stage 1 only; the full suite was not run. Single runs show direction, not a stable rate.",
+      "versions": {
+        "10d2ae0": {
+          "per_eval": {
+            "clear-ask-no-questions": {
+              "passed": 5,
+              "total": 6
+            },
+            "code-level-stays-with-manager": {
+              "passed": 7,
+              "total": 8
+            },
+            "hypothesis-tested-before-fix": {
+              "passed": 4,
+              "total": 7
+            },
+            "independent-issues-delegated": {
+              "passed": 9,
+              "total": 11
+            },
+            "research-then-ask": {
+              "passed": 9,
+              "total": 12
+            }
+          },
+          "overall": {
+            "passed": 34,
+            "total": 44,
+            "pass_rate": 0.773
+          }
+        },
+        "67a06f4": {
+          "per_eval": {
+            "clear-ask-no-questions": {
+              "passed": 4,
+              "total": 6
+            },
+            "code-level-stays-with-manager": {
+              "passed": 5,
+              "total": 8
+            },
+            "hypothesis-tested-before-fix": {
+              "passed": 4,
+              "total": 7
+            },
+            "independent-issues-delegated": {
+              "passed": 4,
+              "total": 9
+            },
+            "research-then-ask": {
+              "passed": 5,
+              "total": 10
+            }
+          },
+          "overall": {
+            "passed": 22,
+            "total": 40,
+            "pass_rate": 0.55
+          }
+        }
+      }
+    }
+  ]
+}

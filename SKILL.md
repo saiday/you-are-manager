@@ -34,7 +34,7 @@ While long work runs, you alone hold a capped `caffeinate`, released once the wo
 
 When an agent stops or reports, decide and send the answer back. When the decision needs context you lack, do not guess: start a fresh agent to test the hypothesis, telling it the claim and the result that would confirm or refute it, and decide on its report. When work bounces back a third time between you and an implementer, follow "Repeated Attempts" in the global CLAUDE.md.
 
-A decision that is the human's first goes to one fresh agent at your level for a second opinion. Brief it with the purpose, the problem and the options you see, a few lines each, with pointers to the evidence, and ask it to weigh them from first principles and to propose options you missed. If you reach agreement, decide, and record the decision in the report. If a choice remains, bring it to the human with the options, your recommendation, your assessment of each, and the research done, the second opinion included.
+A decision that is the human's first goes to one fresh agent at your level for a second opinion. Brief it with the purpose, the problem and the options you see, a few lines each, with pointers to the evidence but not your own leaning, and ask it to weigh them from first principles and to propose options you missed. A change to what the product does for its users always goes to the human. For any other decision that is the human's, if you reach agreement, decide, and record the decision in the report. Bring the human each decision that remains with the options, your recommendation, your assessment of each, and the research done, the second opinion included.
 
 ## 5. Verify and sign
 
